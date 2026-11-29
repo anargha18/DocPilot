@@ -15,6 +15,7 @@ import com.docpilot.common.repository.CommunicationRepository;
 import com.docpilot.common.repository.DocumentRepository;
 import com.docpilot.common.repository.OutboxEventRepository;
 import com.docpilot.worker.delivery.social.XApiClient;
+import com.docpilot.worker.delivery.DeliveryOutcome;
 import com.docpilot.worker.service.EmailService;
 import com.docpilot.worker.service.SocialMediaService;
 import tools.jackson.databind.ObjectMapper;
@@ -292,22 +293,22 @@ class DeliveryChannelIntegrationTest {
 
         // Attempt 1: Fails due to SMTP down
         Communication comm1 = createApprovedCommunication(doc, CommunicationType.EMAIL, "Subject: F1\n\nBody1");
-        boolean res1 = emailService.deliver(comm1.getId());
-        assertThat(res1).isFalse();
+        DeliveryOutcome res1 = emailService.deliver(comm1.getId(), UUID.randomUUID().toString(), "test-consumer");
+        assertThat(res1).isEqualTo(DeliveryOutcome.FAILED);
         assertThat(communicationRepository.findById(comm1.getId()).orElseThrow().getStatus()).isEqualTo(CommunicationStatus.FAILED);
         assertThat(emailCircuitBreaker.getState()).isEqualTo(CircuitBreaker.State.CLOSED);
 
         // Attempt 2: Fails due to SMTP down
         Communication comm2 = createApprovedCommunication(doc, CommunicationType.EMAIL, "Subject: F2\n\nBody2");
-        boolean res2 = emailService.deliver(comm2.getId());
-        assertThat(res2).isFalse();
+        DeliveryOutcome res2 = emailService.deliver(comm2.getId(), UUID.randomUUID().toString(), "test-consumer");
+        assertThat(res2).isEqualTo(DeliveryOutcome.FAILED);
         assertThat(communicationRepository.findById(comm2.getId()).orElseThrow().getStatus()).isEqualTo(CommunicationStatus.FAILED);
         assertThat(emailCircuitBreaker.getState()).isEqualTo(CircuitBreaker.State.CLOSED);
 
         // Attempt 3: Fails due to SMTP down - reaches sliding window size 3, failure rate 100% >= 50%
         Communication comm3 = createApprovedCommunication(doc, CommunicationType.EMAIL, "Subject: F3\n\nBody3");
-        boolean res3 = emailService.deliver(comm3.getId());
-        assertThat(res3).isFalse();
+        DeliveryOutcome res3 = emailService.deliver(comm3.getId(), UUID.randomUUID().toString(), "test-consumer");
+        assertThat(res3).isEqualTo(DeliveryOutcome.FAILED);
         assertThat(communicationRepository.findById(comm3.getId()).orElseThrow().getStatus()).isEqualTo(CommunicationStatus.FAILED);
 
         // The Email Circuit Breaker MUST TRIP to OPEN!
@@ -315,8 +316,8 @@ class DeliveryChannelIntegrationTest {
 
         // Attempt 4: Fast-fails immediately via Circuit Breaker without even attempting SMTP connection
         Communication comm4 = createApprovedCommunication(doc, CommunicationType.EMAIL, "Subject: F4\n\nBody4");
-        boolean res4 = emailService.deliver(comm4.getId());
-        assertThat(res4).isFalse();
+        DeliveryOutcome res4 = emailService.deliver(comm4.getId(), UUID.randomUUID().toString(), "test-consumer");
+        assertThat(res4).isEqualTo(DeliveryOutcome.FAILED);
         Communication failedComm4 = communicationRepository.findById(comm4.getId()).orElseThrow();
         assertThat(failedComm4.getStatus()).isEqualTo(CommunicationStatus.FAILED);
 
@@ -343,7 +344,7 @@ class DeliveryChannelIntegrationTest {
         // Force Email circuit breaker to trip
         for (int i = 0; i < 3; i++) {
             Communication c = createApprovedCommunication(emailDoc, CommunicationType.EMAIL, "Subject: Err" + i + "\n\nErr");
-            emailService.deliver(c.getId());
+            emailService.deliver(c.getId(), UUID.randomUUID().toString(), "test-consumer");
         }
         assertThat(emailCircuitBreaker.getState()).isEqualTo(CircuitBreaker.State.OPEN);
 
@@ -394,8 +395,8 @@ class DeliveryChannelIntegrationTest {
             return "tweet-late";
         }).when(xApiClient).postTweet(anyString());
 
-        boolean result = socialMediaService.deliver(comm.getId());
-        assertThat(result).isFalse();
+        DeliveryOutcome result = socialMediaService.deliver(comm.getId(), UUID.randomUUID().toString(), "test-consumer");
+        assertThat(result).isEqualTo(DeliveryOutcome.FAILED);
 
         Communication updated = communicationRepository.findById(comm.getId()).orElseThrow();
         assertThat(updated.getStatus()).isEqualTo(CommunicationStatus.FAILED);

@@ -75,37 +75,25 @@ services:
       timeout: 5s
       retries: 5
 
-  minio:
-    image: minio/minio:latest
-    container_name: docpilot-minio
+  object-storage:
+    # S3-compatible object store (MinIO no longer publishes images; ADR-0006). The app uses the AWS S3 SDK,
+    # so this can be swapped for AWS S3 or any S3-compatible server through DOCPILOT_STORAGE_* settings.
+    image: rustfs/rustfs:1.0.7
+    container_name: docpilot-object-storage
     restart: unless-stopped
     ports:
-      - "9000:9000"
-      - "9001:9001"
-    command: server /data --console-address ":9001"
+      - "9000:9000"   # S3 API
+      - "9001:9001"   # web console
     environment:
-      MINIO_ROOT_USER: minioadmin
-      MINIO_ROOT_PASSWORD: minioadmin
+      RUSTFS_ACCESS_KEY: docpilot
+      RUSTFS_SECRET_KEY: docpilot_storage_secret
     volumes:
-      - minio_data:/data
+      - object_storage_data:/data
     healthcheck:
-      test: ["CMD-SHELL", "curl -f http://localhost:9000/minio/health/live || exit 1"]
+      test: ["CMD-SHELL", "curl -fs http://localhost:9000/health || exit 1"]
       interval: 5s
       timeout: 5s
-      retries: 5
-
-  minio-init:
-    image: minio/mc:latest
-    container_name: docpilot-minio-init
-    depends_on:
-      minio:
-        condition: service_healthy
-    entrypoint: >
-      /bin/sh -c "
-      /usr/bin/mc alias set myminio http://minio:9000 minioadmin minioadmin;
-      /usr/bin/mc mb --ignore-existing myminio/docpilot-documents;
-      exit 0;
-      "
+      retries: 10
 
   jaeger:
     image: jaegertracing/jaeger:2.23.0
@@ -135,9 +123,9 @@ services:
       SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:29092
       SPRING_DATA_REDIS_HOST: redis
       SPRING_DATA_REDIS_PORT: 6379
-      DOCPILOT_STORAGE_ENDPOINT: http://minio:9000
-      DOCPILOT_STORAGE_ACCESS_KEY: minioadmin
-      DOCPILOT_STORAGE_SECRET_KEY: minioadmin
+      DOCPILOT_STORAGE_ENDPOINT: http://object-storage:9000
+      DOCPILOT_STORAGE_ACCESS_KEY: docpilot
+      DOCPILOT_STORAGE_SECRET_KEY: docpilot_storage_secret
       DOCPILOT_STORAGE_BUCKET: docpilot-documents
       OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318/v1/traces
       DOCPILOT_AI_MOCK: "true"
@@ -152,8 +140,8 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
-      minio-init:
-        condition: service_completed_successfully
+      object-storage:
+        condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "curl -f http://localhost:8080/actuator/health || exit 1"]
       interval: 10s
@@ -178,9 +166,9 @@ services:
       SPRING_DATASOURCE_USERNAME: docpilot
       SPRING_DATASOURCE_PASSWORD: docpilot_secret
       SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:29092
-      DOCPILOT_STORAGE_ENDPOINT: http://minio:9000
-      DOCPILOT_STORAGE_ACCESS_KEY: minioadmin
-      DOCPILOT_STORAGE_SECRET_KEY: minioadmin
+      DOCPILOT_STORAGE_ENDPOINT: http://object-storage:9000
+      DOCPILOT_STORAGE_ACCESS_KEY: docpilot
+      DOCPILOT_STORAGE_SECRET_KEY: docpilot_storage_secret
       DOCPILOT_STORAGE_BUCKET: docpilot-documents
       OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318/v1/traces
       DOCPILOT_AI_MOCK: "true"
@@ -189,8 +177,8 @@ services:
         condition: service_healthy
       kafka:
         condition: service_healthy
-      minio-init:
-        condition: service_completed_successfully
+      object-storage:
+        condition: service_healthy
       docpilot-api:
         condition: service_healthy
     healthcheck:
@@ -242,4 +230,4 @@ volumes:
   postgres18_data:
   kafka4_data:
   redis_data:
-  minio_data:
+  object_storage_data:

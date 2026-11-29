@@ -33,7 +33,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import com.docpilot.common.testsupport.S3TestContainer;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.context.annotation.Import;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.kafka.test.context.EmbeddedKafka;
@@ -81,6 +83,7 @@ import static org.mockito.Mockito.verify;
                 KafkaTopics.COMMUNICATION_FAILED
         }
 )
+@Import(S3TestContainer.class)
 class ConsumerIdempotencyIntegrationTest {
 
     private static GreenMail greenMail;

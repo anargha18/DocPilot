@@ -55,7 +55,7 @@ class PgVectorAnalysisIntegrationTest {
                 """;
 
         // 1. Chunk and embed into pgvector
-        List<Document> chunks = documentEmbeddingService.chunkAndEmbed(docId, filename, content);
+        List<Document> chunks = documentEmbeddingService.replaceChunks(docId, filename, content);
         assertThat(chunks).isNotEmpty();
 
         // 2. Verify rows in PostgreSQL vector_store table

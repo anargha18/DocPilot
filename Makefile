@@ -26,7 +26,7 @@ up-build:
 	docker compose up -d --build
 
 up-infra:
-	docker compose up -d postgres kafka kafka-ui redis minio minio-init jaeger prometheus grafana
+	docker compose up -d postgres kafka kafka-ui redis object-storage jaeger prometheus grafana
 
 down:
 	docker compose down

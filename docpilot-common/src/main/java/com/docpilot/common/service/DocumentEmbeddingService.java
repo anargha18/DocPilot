@@ -1,30 +1,40 @@
 package com.docpilot.common.service;
 
-import com.docpilot.common.retry.RetryHelper;
+import com.docpilot.common.observability.DocPilotTracer;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.document.Document;
 import org.springframework.ai.transformer.splitter.TokenTextSplitter;
 import org.springframework.ai.vectorstore.SearchRequest;
 import org.springframework.ai.vectorstore.VectorStore;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
 
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.Supplier;
 
+/**
+ * Chunks document text, embeds it into the vector store, and runs similarity searches.
+ * No in-process retries here (finding F-09): when called from a Kafka consumer, the consumer's error handler
+ * retries the whole record.
+ */
 @Slf4j
 @Service
 @RequiredArgsConstructor
 public class DocumentEmbeddingService {
 
     private final VectorStore vectorStore;
-    private final RetryHelper retryHelper;
-    private final org.springframework.beans.factory.ObjectProvider<com.docpilot.common.observability.DocPilotTracer> tracerProvider;
+    private final ObjectProvider<DocPilotTracer> tracerProvider;
     private final TokenTextSplitter tokenTextSplitter = TokenTextSplitter.builder().build();
 
-    public List<Document> chunkAndEmbed(UUID documentId, String filename, String text) {
+    /**
+     * Replaces all chunks of a document: deletes existing chunks, then embeds and stores the new ones.
+     * Idempotent per document, so Kafka retries and DLQ replays never leave duplicate chunks (finding F-06).
+     */
+    public List<Document> replaceChunks(UUID documentId, String filename, String text) {
         if (text == null || text.isBlank()) {
             return List.of();
         }
@@ -35,9 +45,7 @@ public class DocumentEmbeddingService {
             metadata.put("filename", filename);
         }
 
-        Document sourceDoc = new Document(text, metadata);
-        List<Document> chunks = tokenTextSplitter.apply(List.of(sourceDoc));
-
+        List<Document> chunks = tokenTextSplitter.apply(List.of(new Document(text, metadata)));
         for (Document chunk : chunks) {
             chunk.getMetadata().put("documentId", documentId.toString());
             if (filename != null) {
@@ -45,21 +53,12 @@ public class DocumentEmbeddingService {
             }
         }
 
-        log.info("Embedding and persisting {} chunks into vector store for document [{}]", chunks.size(), documentId);
-        com.docpilot.common.observability.DocPilotTracer tracer = tracerProvider.getIfAvailable();
-        if (tracer != null) {
-            tracer.recordExternalCall("embedding", "chunk_and_embed", (Runnable) () -> {
-                retryHelper.executeWithRetry(context -> {
-                    vectorStore.add(chunks);
-                    return null;
-                });
-            });
-        } else {
-            retryHelper.executeWithRetry(context -> {
-                vectorStore.add(chunks);
-                return null;
-            });
-        }
+        log.info("Replacing chunks for document [{}] with {} new chunks", documentId, chunks.size());
+        traced("chunk_and_embed", () -> {
+            vectorStore.delete(documentFilter(documentId));
+            vectorStore.add(chunks);
+            return null;
+        });
         return chunks;
     }
 
@@ -69,48 +68,41 @@ public class DocumentEmbeddingService {
                 .topK(topK)
                 .similarityThresholdAll()
                 .build();
-        com.docpilot.common.observability.DocPilotTracer tracer = tracerProvider.getIfAvailable();
-        if (tracer != null) {
-            try {
-                return tracer.recordExternalCall("embedding", "similarity_search", () -> vectorStore.similaritySearch(searchRequest));
-            } catch (Exception e) {
-                log.warn("Similarity search failed: {}", e.getMessage());
-                return List.of();
-            }
-        }
-        return vectorStore.similaritySearch(searchRequest);
+        return traced("similarity_search", () -> vectorStore.similaritySearch(searchRequest));
     }
 
+    /** Similarity search restricted to one document's chunks. Returns an empty list if the search fails. */
     public List<Document> similaritySearchByDocument(UUID documentId, String query, int topK) {
         try {
             SearchRequest searchRequest = SearchRequest.builder()
                     .query(query)
                     .topK(topK)
-                    .filterExpression("documentId == '" + documentId.toString() + "'")
+                    .filterExpression(documentFilter(documentId))
                     .similarityThresholdAll()
                     .build();
-            List<Document> results = vectorStore.similaritySearch(searchRequest);
-            if (results != null && !results.isEmpty()) {
-                return results;
-            }
-        } catch (Exception e) {
-            log.warn("Vector store filter expression search failed for document [{}]: {}", documentId, e.getMessage());
+            List<Document> results = traced("similarity_search", () -> vectorStore.similaritySearch(searchRequest));
+            return results != null ? results : List.of();
+        } catch (RuntimeException e) {
+            log.warn("Similarity search failed for document [{}]: {}", documentId, e.getMessage());
+            return List.of();
         }
+    }
 
-        // Fallback: search and filter in memory by metadata
+    private static String documentFilter(UUID documentId) {
+        return "documentId == '" + documentId + "'";
+    }
+
+    private <T> T traced(String operation, Supplier<T> call) {
+        DocPilotTracer tracer = tracerProvider.getIfAvailable();
+        if (tracer == null) {
+            return call.get();
+        }
         try {
-            List<Document> generalResults = similaritySearch(query, topK * 4);
-            List<Document> filtered = generalResults.stream()
-                    .filter(d -> d.getMetadata() != null && documentId.toString().equals(String.valueOf(d.getMetadata().get("documentId"))))
-                    .limit(topK)
-                    .toList();
-            if (!filtered.isEmpty()) {
-                return filtered;
-            }
+            return tracer.recordExternalCall("embedding", operation, call::get);
+        } catch (RuntimeException e) {
+            throw e;
         } catch (Exception e) {
-            log.warn("Fallback similarity search failed for document [{}]: {}", documentId, e.getMessage());
+            throw new IllegalStateException(e);
         }
-
-        return List.of();
     }
 }

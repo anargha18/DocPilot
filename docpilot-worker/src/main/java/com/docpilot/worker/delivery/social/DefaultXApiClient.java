@@ -1,48 +1,48 @@
 package com.docpilot.worker.delivery.social;
 
-import com.docpilot.common.retry.RetryHelper;
-import lombok.RequiredArgsConstructor;
+import com.docpilot.common.observability.DocPilotTracer;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 import java.util.UUID;
 
+/**
+ * Placeholder X (Twitter) client: logs the post and returns a generated id (finding F-20, Phase 7 decides between a
+ * real integration and a clearly labelled simulator). One attempt per call; no internal retry (finding F-09).
+ */
 @Slf4j
 @Component
-@RequiredArgsConstructor
 public class DefaultXApiClient implements XApiClient {
 
-    private final RetryHelper retryHelper;
-    private final org.springframework.beans.factory.ObjectProvider<com.docpilot.common.observability.DocPilotTracer> tracerProvider;
+    private final ObjectProvider<DocPilotTracer> tracerProvider;
+    private final String apiUrl;
 
-    @Value("${docpilot.delivery.x.bearer-token:mock-token}")
-    private String bearerToken;
-
-    @Value("${docpilot.delivery.x.api-url:https://api.twitter.com/2/tweets}")
-    private String apiUrl;
+    public DefaultXApiClient(ObjectProvider<DocPilotTracer> tracerProvider,
+                             @Value("${docpilot.delivery.x.api-url:https://api.twitter.com/2/tweets}") String apiUrl) {
+        this.tracerProvider = tracerProvider;
+        this.apiUrl = apiUrl;
+    }
 
     @Override
     public String postTweet(String content) {
-        com.docpilot.common.observability.DocPilotTracer tracer = tracerProvider.getIfAvailable();
-        if (tracer != null) {
-            try {
-                return tracer.recordExternalCall("x_api", "post_tweet", () ->
-                        retryHelper.executeWithRetry(context -> {
-                            String tweetId = "tweet-" + UUID.randomUUID();
-                            log.info("Posting tweet to X API [endpoint={}] (generated tweetId={}): {}", apiUrl, tweetId, content);
-                            return tweetId;
-                        })
-                );
-            } catch (Exception e) {
-                log.error("Failed to post tweet to X API: {}", e.getMessage());
-                throw new RuntimeException("X API call failed: " + e.getMessage(), e);
-            }
+        DocPilotTracer tracer = tracerProvider.getIfAvailable();
+        if (tracer == null) {
+            return post(content);
         }
-        return retryHelper.executeWithRetry(context -> {
-            String tweetId = "tweet-" + UUID.randomUUID();
-            log.info("Posting tweet to X API [endpoint={}] (generated tweetId={}): {}", apiUrl, tweetId, content);
-            return tweetId;
-        });
+        try {
+            return tracer.recordExternalCall("x_api", "post_tweet", () -> post(content));
+        } catch (RuntimeException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new RuntimeException("X API call failed: " + e.getMessage(), e);
+        }
+    }
+
+    private String post(String content) {
+        String tweetId = "tweet-" + UUID.randomUUID();
+        log.info("[SIMULATED] Posting to X API [endpoint={}] (generated tweetId={}): {}", apiUrl, tweetId, content);
+        return tweetId;
     }
 }

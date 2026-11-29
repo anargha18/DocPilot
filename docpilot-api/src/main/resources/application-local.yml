@@ -18,7 +18,7 @@ spring:
 docpilot:
   storage:
     endpoint: http://localhost:9000
-    access-key: minioadmin
-    secret-key: minioadmin
+    access-key: docpilot
+    secret-key: docpilot_storage_secret
     bucket: docpilot-documents
 

@@ -1,6 +1,6 @@
 # Database Schema (as-is)
 
-_PostgreSQL 18 + pgvector 0.8. Source of truth: Flyway migrations in `docpilot-common/src/main/resources/db/migration` (V1–V6). Describes the schema as of Phase 0 (2026-11-29). Planned redesign: see the database section of the [architecture review](../review/2026-11-22-architecture-review.md#database-findings-to-be-addressed-in-phase-3)._
+_PostgreSQL 18 + pgvector 0.8. Source of truth: Flyway migrations in `docpilot-common/src/main/resources/db/migration` (V1–V7). Describes the schema as of Phase 2 (2026-11-29). Planned redesign: see the database section of the [architecture review](../review/2026-11-22-architecture-review.md#database-findings-to-be-addressed-in-phase-3)._
 
 ## Entity relationship diagram
 
@@ -40,7 +40,7 @@ erDiagram
         varchar type "EMAIL|SOCIAL"
         text generated_content
         text edited_content
-        varchar status "DRAFT|EDITED|APPROVED|REJECTED|SENT|FAILED"
+        varchar status "DRAFT|EDITED|APPROVED|REJECTED|SENDING|SENT|FAILED"
         int edit_count "V4"
         boolean edited "V4"
         bigint version "optimistic lock (V5)"
@@ -57,12 +57,15 @@ erDiagram
         timestamptz created_at
     }
     outbox_events {
-        uuid id PK
+        uuid id PK "= event id (app-assigned)"
         varchar aggregate_type
         varchar aggregate_id
         varchar event_type "= Kafka topic"
         jsonb payload
         boolean published
+        timestamptz published_at "V7"
+        int attempts "V7"
+        text last_error "V7"
         varchar correlation_id "V6"
         varchar trace_parent "V6"
         timestamptz created_at
@@ -94,13 +97,14 @@ erDiagram
 | V4 | `communications.edit_count`, `communications.edited` |
 | V5 | `version` columns for optimistic locking on `documents`, `communications` |
 | V6 | `correlation_id` / `trace_parent` columns + indexes |
+| V7 | Outbox relay bookkeeping (`published_at`, `attempts`, `last_error`), partial indexes for pending / published rows; `SENDING` communication status |
 
 ## Indexes
 - `documents(status)`, `documents(upload_timestamp DESC)`, `documents(correlation_id)`
 - `document_analyses(document_id)` (redundant with its UNIQUE constraint)
 - `communications(document_id)`, `communications(document_id, type)`, `communications(status)`, `communications(correlation_id)`
 - `activity_logs(document_id, timestamp)`
-- `outbox_events(published, created_at)`, `outbox_events(aggregate_type, aggregate_id)`, `outbox_events(correlation_id)`
+- `outbox_events(created_at) WHERE published = false` (relay), `outbox_events(published_at) WHERE published = true` (retention cleanup), `outbox_events(aggregate_type, aggregate_id)`, `outbox_events(correlation_id)`
 - `processed_events(consumer_name, event_id)` (redundant with its UNIQUE constraint)
 - `vector_store` HNSW on `embedding vector_cosine_ops`
 

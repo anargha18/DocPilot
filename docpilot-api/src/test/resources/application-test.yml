@@ -43,6 +43,11 @@ docpilot:
       enabled: false
   storage:
     bucket: docpilot-test-documents
+    # Unreachable on purpose: tests never touch a developer's local storage or AWS.
+    # Tests that need storage import S3TestContainer, which overrides this endpoint.
+    endpoint: http://127.0.0.1:1
+    access-key: test
+    secret-key: test
 
 
 management:
@@ -50,4 +55,7 @@ management:
     redis:
       # Tests run without Redis (the rate limiter fails open); the Redis-backed limiter
       # has its own Testcontainers test (RedisRateLimiterIntegrationTest). F-27.
+      enabled: false
+    storage:
+      # Most API tests run without object storage; S3StorageService has its own Testcontainers test.
       enabled: false

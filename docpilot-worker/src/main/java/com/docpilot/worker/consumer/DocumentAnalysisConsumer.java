@@ -2,6 +2,7 @@ package com.docpilot.worker.consumer;
 
 import com.docpilot.common.event.DocumentUploadedEvent;
 import com.docpilot.common.event.KafkaTopics;
+import com.docpilot.common.idempotency.DuplicateEventException;
 import com.docpilot.common.idempotency.IdempotentConsumerService;
 import com.docpilot.worker.service.DocumentAnalysisService;
 import tools.jackson.databind.ObjectMapper;
@@ -98,27 +99,19 @@ public class DocumentAnalysisConsumer {
         }
 
         try {
-            documentAnalysisService.markAnalyzing(documentId);
-
-            UUID parsedEventId;
-            try {
-                parsedEventId = UUID.fromString(eventId);
-            } catch (Exception ex) {
-                parsedEventId = UUID.randomUUID();
-            }
-
             String currentTraceParent = stageScope != null ? stageScope.getTraceParent() : traceParent;
-
-            documentAnalysisService.analyzeAndPersist(documentId, parsedEventId, storageKey, filename, correlationId, currentTraceParent);
-
-            idempotentConsumerService.markAsProcessed(eventId, CONSUMER_NAME, null);
+            documentAnalysisService.analyze(documentId, eventId, CONSUMER_NAME, storageKey, filename,
+                    correlationId, currentTraceParent);
+        } catch (DuplicateEventException e) {
+            // Another delivery of the same event finished first; its results are already committed.
+            log.info("[IDEMPOTENT SKIP] Event [{}] was processed concurrently by [{}]", eventId, CONSUMER_NAME);
         } catch (Exception e) {
             if (stageScope != null) {
                 stageScope.markFailed(e);
             }
             log.error("Error processing document analysis for document [{}] event [{}]: {}",
                     documentId, eventId, e.getMessage(), e);
-            documentAnalysisService.markFailed(documentId, e.getMessage());
+            documentAnalysisService.markFailed(documentId, e.getClass().getSimpleName() + ": " + e.getMessage());
             throw new RuntimeException("Document analysis processing failed: " + eventId, e);
         } finally {
             if (stageScope != null) {

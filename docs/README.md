@@ -15,12 +15,12 @@
 | [03-design/](03-design/) | [event-catalog.md](03-design/event-catalog.md): Kafka topics, keys, headers, payloads (as-is) | Available (as-is); state machines, API conventions, error model in Phases 3–4 |
 | [04-data/](04-data/) | [current-schema.md](04-data/current-schema.md): ERD, migrations, indexes (as-is) | Available (as-is); redesigned schema in Phase 3 |
 | `05-ai/` | AI pipeline, prompts, RAG, evaluation, cost | Planned (Phase 7) |
-| `06-reliability/` | Outbox, idempotency, retries/DLQ, failure modes | Planned (Phase 2) |
+| [06-reliability/](06-reliability/) | Outbox, idempotency, delivery state machine, retries/DLQ, failure modes | Available |
 | `07-security/` | Authentication, authorization, threat model | Planned (Phase 5) |
 | `08-observability/` | Logs, metrics, traces, dashboards | Planned (Phase 4) |
 | `09-frontend/` | Frontend architecture and UI flows | Planned (Phase 6) |
 | `10-operations/` | Local dev, Compose, Kubernetes, configuration reference, runbooks | Planned (Phase 8) |
-| [adr/](adr/) | Architecture Decision Records | 5 accepted |
+| [adr/](adr/) | Architecture Decision Records | 6 accepted |
 | `interview-guide.md` | Talking points and trade-offs | Planned (Phase 9) |
 
 ## Keeping docs in sync

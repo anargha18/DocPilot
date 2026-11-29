@@ -20,6 +20,10 @@ spring:
     producer:
       acks: all
       retries: 3
+      properties:
+        # Bound how long send() may block when the broker is unreachable (default 60 s); the outbox relay
+        # holds row locks while sending, so it must fail fast and retry on the next cycle.
+        max.block.ms: 5000
       key-serializer: org.apache.kafka.common.serialization.StringSerializer
       value-serializer: org.apache.kafka.common.serialization.StringSerializer
     consumer:
@@ -98,10 +102,19 @@ docpilot:
   ai:
     mock: ${DOCPILOT_AI_MOCK:true}
   storage:
-    bucket: docpilot-documents
+    # Defaults target the local S3-compatible server. To use AWS S3, set DOCPILOT_STORAGE_ENDPOINT to an
+    # empty value explicitly and provide AWS credentials (ADR-0006). Real AWS is never used implicitly.
+    endpoint: ${DOCPILOT_STORAGE_ENDPOINT:http://localhost:9000}
+    access-key: ${DOCPILOT_STORAGE_ACCESS_KEY:docpilot}
+    secret-key: ${DOCPILOT_STORAGE_SECRET_KEY:docpilot_storage_secret}
+    bucket: ${DOCPILOT_STORAGE_BUCKET:docpilot-documents}
+    region: ${DOCPILOT_STORAGE_REGION:us-east-1}
+    path-style-access: true
   outbox:
     relay:
       enabled: true
       fixed-delay-ms: 1000
       initial-delay-ms: 1000
       batch-size: 50
+      send-timeout: 10s
+    retention: P7D

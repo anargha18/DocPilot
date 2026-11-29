@@ -27,7 +27,7 @@ DocPilot was designed to showcase production-grade backend engineering and distr
   - **Resilience & Circuit Breaking**: Resilience4j Circuit Breakers and Time Limiters isolating external service delivery (SMTP / X API) from core operations.
   - **Dead Letter Queue (DLQ) & Replay Engine**: Automatic error recovery routing exhausted retries to `*.dlq` topics with an administrative REST API for inspection and re-injection.
   - **Optimistic Locking**: Entity versioning (`@Version`) on `Document` and `Communication` guarding against lost updates in concurrent workflows.
-- **Data & Storage**: PostgreSQL 18 with `pgvector` HNSW indexing for cosine similarity retrieval, MinIO S3-compatible object storage for document files, and Redis for distributed rate limiting and token caching.
+- **Data & Storage**: PostgreSQL 18 with `pgvector` HNSW indexing for cosine similarity retrieval, S3-compatible object storage (AWS SDK v2; RustFS locally, AWS S3 in the cloud) for document files, and Redis for distributed rate limiting and token caching.
 - **AI & RAG Integration**: Spring AI `ChatClient` with structured prompt templates, document parsing via Apache Tika, semantic text chunking, OpenAI embeddings, and similarity-grounded content generation.
 - **Cloud Native**: Multi-stage Docker builds producing lightweight Alpine JRE images running as non-root users, Kubernetes manifests with Kustomize, and health/liveness probes tied directly to Spring Boot Actuator.
 - **Full-Stack Observability**: Structured JSON logging via Logstash, Prometheus metrics scraping, custom business metrics via Micrometer, Grafana dashboards, OpenTelemetry distributed tracing with Jaeger, and correlation ID propagation across HTTP headers and Kafka records.
@@ -53,7 +53,7 @@ DocPilot was designed to showcase production-grade backend engineering and distr
                   Multipart File Upload  |          |         | Distributed Rate Limiting
                          v               |          |         v
        +-------------------------+       |          |      +------------------+
-       |   MinIO S3 (:9000)      |       |          |      |  Redis (:6379)   |
+       | S3 storage/RustFS(:9000)|       |          |      |  Redis (:6379)   |
        |  (docpilot-documents)   |       |          |      +------------------+
        +-------------------------+       |          |
                                          |          | ACID Transaction (Outbox Pattern)
@@ -102,7 +102,7 @@ DocPilot was designed to showcase production-grade backend engineering and distr
 
 ```text
 DocPilot/
-├── docpilot-common/     # Shared domain entities, DTOs, events, outbox relay, RAG embeddings, MinIO client
+├── docpilot-common/     # Shared domain entities, DTOs, events, outbox relay, RAG embeddings, S3 storage client
 ├── docpilot-api/        # REST controllers, OpenAPI/Swagger UI, JWT security, Redis rate limiter, outbox publisher
 ├── docpilot-worker/     # Kafka consumers, Spring AI analysis, RAG pipeline, SMTP & Social delivery with Resilience4j
 ├── k8s/                 # Production-grade Kubernetes manifests (Kind / Minikube compatible)
@@ -125,7 +125,7 @@ When running the application, live OpenAPI 3.0 documentation and the interactive
 |---|---|---|---|---|
 | **Authentication** | `POST` | `/api/auth/login` | Public | Authenticates credentials and issues signed JWT token |
 | **Authentication** | `GET` | `/api/auth/me` | Authenticated | Retrieves current authenticated user details and roles |
-| **Documents** | `POST` | `/api/documents` | Authenticated | Uploads document to MinIO and enqueues Kafka outbox event |
+| **Documents** | `POST` | `/api/documents` | Authenticated | Uploads document to S3 object storage and enqueues Kafka outbox event |
 | **Documents** | `GET` | `/api/documents` | Authenticated | Lists all uploaded documents ordered by timestamp |
 | **Documents** | `GET` | `/api/documents/{id}` | Authenticated | Retrieves document processing status and metadata |
 | **Documents** | `GET` | `/api/documents/{id}/activities` | Authenticated | Chronological audit trail of document lifecycle events |
@@ -154,7 +154,7 @@ When running the application, live OpenAPI 3.0 documentation and the interactive
 
 ### Option 1: One-Command Full Stack (Docker Compose) — Recommended
 
-Start all 10 services (API, Worker, PostgreSQL + pgvector, Kafka KRaft, Kafka-UI, Redis, MinIO, Prometheus, Grafana, Jaeger):
+Start all 10 services (API, Worker, PostgreSQL + pgvector, Kafka KRaft, Kafka-UI, Redis, S3 object storage (RustFS), Prometheus, Grafana, Jaeger):
 
 ```bash
 # 1. Clone repository
@@ -181,8 +181,8 @@ docker compose ps
 | **Apache Kafka** | `9092` | Event Streaming Platform (KRaft) | `localhost:9092` |
 | **Kafka UI** | `8085` | Topic & Consumer Group Console | [http://localhost:8085](http://localhost:8085) |
 | **Redis** | `6379` | Distributed Cache & Rate Limiting | `redis-cli -p 6379 ping` |
-| **MinIO API** | `9000` | S3-compatible Object Storage | [http://localhost:9000/minio/health/live](http://localhost:9000/minio/health/live) |
-| **MinIO Console** | `9001` | S3 Storage Web Console | [http://localhost:9001](http://localhost:9001) (`minioadmin`/`minioadmin`) |
+| **Object storage (S3 API)** | `9000` | RustFS, S3-compatible | [http://localhost:9000/health](http://localhost:9000/health) |
+| **Object storage console** | `9001` | RustFS web console | [http://localhost:9001](http://localhost:9001) (`docpilot`/`docpilot_storage_secret`) |
 | **Grafana** | `3000` | Metric Visualizations & Dashboards | [http://localhost:3000](http://localhost:3000) (`admin`/`admin`) |
 | **Prometheus** | `9090` | Timeseries Metrics Scraper | [http://localhost:9090](http://localhost:9090) |
 | **Jaeger** | `16686` | Distributed Tracing Dashboard | [http://localhost:16686](http://localhost:16686) |
@@ -196,7 +196,7 @@ If you wish to run the Spring Boot applications directly via Gradle with active 
 ```bash
 # 1. Start backing infrastructure services only
 make up-infra
-# Or: docker compose up -d postgres kafka kafka-ui redis minio minio-init jaeger prometheus grafana
+# Or: docker compose up -d postgres kafka kafka-ui redis object-storage jaeger prometheus grafana
 
 # 2. Run docpilot-api in a terminal
 ./gradlew :docpilot-api:bootRun
@@ -248,7 +248,7 @@ echo "Uploaded Document ID: $DOC_ID"
 
 ### 3. Verify Asynchronous AI Analysis & RAG Grounding
 
-The document is stored in MinIO, an event `document.uploaded` is emitted to Kafka via the Transactional Outbox, and `docpilot-worker` extracts text, chunks content into pgvector, and runs AI analysis:
+The document is stored in S3 object storage, an event `document.uploaded` is emitted to Kafka via the Transactional Outbox, and `docpilot-worker` extracts text, chunks content into pgvector, and runs AI analysis:
 
 ```bash
 # Wait 2 seconds, then query document status
@@ -338,7 +338,7 @@ DocPilot maintains rigorous test coverage spanning unit tests, integration tests
 - **Infrastructure Integration Tests (Testcontainers)**:
   - **PostgreSQL + pgvector**: `AbstractPostgresRepositoryTest`, `OptimisticLockingConcurrencyTest`, `DocumentRepositoryTest`, `CommunicationRepositoryTest`, `OutboxEventRepositoryTest`, `PgVectorAnalysisIntegrationTest`.
   - **Apache Kafka**: `EventDrivenBackboneIntegrationTest`, `ConsumerIdempotencyIntegrationTest`, `DeliveryChannelIntegrationTest`, `DlqInspectionAndReplayIntegrationTest`, `RecoveryAfterCrashChaosTest`.
-  - **MinIO S3**: `MinioStorageServiceTestcontainersIntegrationTest` (runs `minio/minio:latest`, tests bucket creation, object uploads, downloads, and checksums).
+  - **S3 object storage**: `S3StorageServiceIntegrationTest` (runs `rustfs/rustfs`, tests bucket creation, uploads, downloads, key sanitising, missing objects).
   - **Redis**: `RedisRateLimiterIntegrationTest` (runs `redis:7-alpine`, tests real Redis key increments, window TTL expiration, and rate enforcement).
 
 ---
@@ -396,7 +396,7 @@ curl -s -X POST "http://localhost:8080/api/admin/dlq/replay" \
 |---|---|
 | `make up` | Start full Docker Compose stack |
 | `make up-build` | Rebuild application images and start full Docker Compose stack |
-| `make up-infra` | Start infrastructure services only (Postgres, Kafka, Redis, MinIO, Jaeger, Prometheus, Grafana) |
+| `make up-infra` | Start infrastructure services only (Postgres, Kafka, Redis, object storage, Jaeger, Prometheus, Grafana) |
 | `make down` | Stop and remove all containers and networks |
 | `make ps` | Check health and status of all containers |
 | `make logs` | Follow aggregate logs from all containers |

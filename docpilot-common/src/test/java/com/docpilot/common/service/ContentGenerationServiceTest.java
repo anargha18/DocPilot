@@ -8,15 +8,15 @@ import com.docpilot.common.domain.CommunicationType;
 import com.docpilot.common.domain.Document;
 import com.docpilot.common.domain.DocumentAnalysis;
 import com.docpilot.common.domain.DocumentStatus;
-import com.docpilot.common.domain.OutboxEvent;
 import com.docpilot.common.observability.DocPilotTracer;
 import com.docpilot.common.repository.ActivityLogRepository;
 import com.docpilot.common.repository.CommunicationRepository;
 import com.docpilot.common.repository.DocumentAnalysisRepository;
 import com.docpilot.common.repository.DocumentRepository;
-import com.docpilot.common.repository.OutboxEventRepository;
+import com.docpilot.common.ai.AiGenerationException;
+import com.docpilot.common.outbox.OutboxWriter;
+import com.docpilot.common.testsupport.NoOpTransactionManager;
 import com.docpilot.common.retry.RetryHelper;
-import tools.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -37,7 +37,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -57,7 +59,7 @@ class ContentGenerationServiceTest {
     private ActivityLogRepository activityLogRepository;
 
     @Mock
-    private OutboxEventRepository outboxEventRepository;
+    private OutboxWriter outboxWriter;
 
     @Mock
     private DocumentEmbeddingService documentEmbeddingService;
@@ -74,13 +76,11 @@ class ContentGenerationServiceTest {
     @Mock
     private ObjectProvider<DocPilotTracer> tracerProvider;
 
-    private ObjectMapper objectMapper;
     private RetryHelper retryHelper;
     private ContentGenerationService contentGenerationService;
 
     @BeforeEach
     void setUp() {
-        objectMapper = new ObjectMapper();
         lenient().when(tracerProvider.getIfAvailable()).thenReturn(null);
 
         // Simple RetryHelper without delay
@@ -100,12 +100,12 @@ class ContentGenerationServiceTest {
                 documentAnalysisRepository,
                 communicationRepository,
                 activityLogRepository,
-                outboxEventRepository,
+                outboxWriter,
                 documentEmbeddingService,
                 chatClient,
                 retryHelper,
-                objectMapper,
-                tracerProvider
+                tracerProvider,
+                new NoOpTransactionManager()
         );
     }
 
@@ -125,7 +125,8 @@ class ContentGenerationServiceTest {
 
         assertThatThrownBy(() -> contentGenerationService.generateContent(docId, CommunicationType.EMAIL, "Professional", null))
                 .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("must be ANALYZED");
+                .hasMessageContaining("analysis has finished");
+        verify(documentRepository, never()).save(any(Document.class)); // F-10: no status change on invalid request
     }
 
     @Test
@@ -173,10 +174,9 @@ class ContentGenerationServiceTest {
         assertThat(result.getStatus()).isEqualTo(CommunicationStatus.DRAFT);
         assertThat(result.getGeneratedContent()).contains("Subject: FY27 Targets");
 
-        // Outbox event verified
-        ArgumentCaptor<OutboxEvent> outboxCaptor = ArgumentCaptor.forClass(OutboxEvent.class);
-        verify(outboxEventRepository).save(outboxCaptor.capture());
-        assertThat(outboxCaptor.getValue().getEventType()).isEqualTo("content.generated");
+        assertThat(document.getStatus()).isEqualTo(DocumentStatus.PENDING_APPROVAL);
+        verify(outboxWriter).append(eq("COMMUNICATION"), eq(result.getId().toString()), eq("content.generated"),
+                any(), eq("corr-123"), any());
     }
 
     @Test
@@ -215,5 +215,58 @@ class ContentGenerationServiceTest {
 
         assertThat(result.getGeneratedContent().length()).isLessThanOrEqualTo(280);
         assertThat(result.getGeneratedContent()).endsWith("...");
+    }
+
+    private void stubChat(String content) {
+        when(chatClient.prompt()).thenReturn(requestSpec);
+        when(requestSpec.system(anyString())).thenReturn(requestSpec);
+        when(requestSpec.user(anyString())).thenReturn(requestSpec);
+        when(requestSpec.call()).thenReturn(callResponseSpec);
+        when(callResponseSpec.content()).thenReturn(content);
+    }
+
+    @Test
+    @DisplayName("F-10: an AI failure raises AiGenerationException, logs FAILED, and leaves the document status unchanged")
+    void generateContent_AiFailure_DocumentStaysUsable() {
+        UUID docId = UUID.randomUUID();
+        Document document = Document.builder().status(DocumentStatus.ANALYZED).uploadTimestamp(Instant.now()).build();
+        document.setId(docId);
+        DocumentAnalysis analysis = DocumentAnalysis.builder().document(document).category("NEWS").summary("Launch").build();
+        when(documentRepository.findById(docId)).thenReturn(Optional.of(document));
+        when(documentAnalysisRepository.findByDocumentId(docId)).thenReturn(Optional.of(analysis));
+        when(chatClient.prompt()).thenThrow(new RuntimeException("provider down"));
+
+        assertThatThrownBy(() -> contentGenerationService.generateContent(docId, CommunicationType.EMAIL, null, null))
+                .isInstanceOf(AiGenerationException.class);
+
+        assertThat(document.getStatus()).isEqualTo(DocumentStatus.ANALYZED);
+        verify(documentRepository, never()).save(any(Document.class));
+        verify(communicationRepository, never()).save(any(Communication.class));
+        ArgumentCaptor<ActivityLog> logCaptor = ArgumentCaptor.forClass(ActivityLog.class);
+        verify(activityLogRepository).save(logCaptor.capture());
+        assertThat(logCaptor.getValue().getActionType()).isEqualTo(ActionType.FAILED.name());
+    }
+
+    @Test
+    @DisplayName("F-10: generating the other channel for an APPROVED document keeps it APPROVED")
+    void generateContent_ApprovedDocument_KeepsStatus() {
+        UUID docId = UUID.randomUUID();
+        Document document = Document.builder().status(DocumentStatus.APPROVED).uploadTimestamp(Instant.now()).build();
+        document.setId(docId);
+        DocumentAnalysis analysis = DocumentAnalysis.builder().document(document).category("NEWS").summary("Launch").build();
+        when(documentRepository.findById(docId)).thenReturn(Optional.of(document));
+        when(documentAnalysisRepository.findByDocumentId(docId)).thenReturn(Optional.of(analysis));
+        stubChat("Short social post #DocPilot");
+        when(communicationRepository.save(any(Communication.class))).thenAnswer(i -> {
+            Communication c = i.getArgument(0);
+            c.setId(UUID.randomUUID());
+            return c;
+        });
+
+        Communication result = contentGenerationService.generateContent(docId, CommunicationType.SOCIAL, null, null);
+
+        assertThat(result.getStatus()).isEqualTo(CommunicationStatus.DRAFT);
+        assertThat(document.getStatus()).isEqualTo(DocumentStatus.APPROVED);
+        verify(documentRepository, never()).save(any(Document.class));
     }
 }

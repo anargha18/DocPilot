@@ -52,48 +52,41 @@ class ExternalCallRetryPolicyIntegrationTest {
     private SmtpEmailSenderClient smtpEmailSenderClient;
 
     @Test
-    @DisplayName("DOD Retry: SMTP call retries with exponential backoff on transient failure and succeeds on 3rd attempt")
-    void shouldRetrySmtpCallAndSucceedAfterTransientErrors() {
+    @DisplayName("F-09: the SMTP client makes exactly one attempt; retries belong to the Kafka error handler")
+    void smtpClientDoesNotRetryInternally() {
         AtomicInteger attempts = new AtomicInteger(0);
-
         when(javaMailSender.createMimeMessage()).thenReturn(mock(MimeMessage.class));
-
         doAnswer(invocation -> {
-            int count = attempts.incrementAndGet();
-            if (count < 3) {
-                throw new MailSendException("Temporary SMTP connection timeout on attempt " + count);
-            }
-            return null;
+            attempts.incrementAndGet();
+            throw new MailSendException("Temporary SMTP connection timeout");
         }).when(javaMailSender).send(any(MimeMessage.class));
 
-        String messageId = smtpEmailSenderClient.send("test@docpilot.com", "Subject", "Body content");
+        assertThatThrownBy(() -> smtpEmailSenderClient.send("test@docpilot.com", "Subject", "Body content"))
+                .hasMessageContaining("SMTP send failed");
 
-        assertThat(messageId).isNotBlank();
-        assertThat(attempts.get()).isEqualTo(3);
-        verify(javaMailSender, times(3)).send(any(MimeMessage.class));
+        assertThat(attempts.get()).isEqualTo(1);
+        verify(javaMailSender, times(1)).send(any(MimeMessage.class));
     }
 
     @Test
-    @DisplayName("DOD Retry: RetryHelper exhausts after configured maxAttempts when failure is persistent")
+    @DisplayName("RetryHelper (synchronous paths only) exhausts after the configured max attempts")
     void shouldExhaustRetriesWhenPersistentFailureOccurs() {
         AtomicInteger attempts = new AtomicInteger(0);
 
-        assertThatThrownBy(() -> {
-            retryHelper.executeWithRetry(context -> {
-                attempts.incrementAndGet();
-                throw new RuntimeException("Persistent network failure");
-            });
-        }).hasMessageContaining("Persistent network failure");
+        assertThatThrownBy(() -> retryHelper.execute("persistent", () -> {
+            attempts.incrementAndGet();
+            throw new RuntimeException("Persistent network failure");
+        })).hasMessageContaining("Persistent network failure");
 
         assertThat(attempts.get()).isEqualTo(3);
     }
 
     @Test
-    @DisplayName("DOD Retry: RetryHelper retries AI call and recovers on transient error")
+    @DisplayName("RetryHelper retries a transient AI failure and recovers")
     void shouldRetryAiCallOnTransientError() {
         AtomicInteger attempts = new AtomicInteger(0);
 
-        String result = retryHelper.executeWithRetry(context -> {
+        String result = retryHelper.execute("openai", () -> {
             int count = attempts.incrementAndGet();
             if (count < 2) {
                 throw new RuntimeException("OpenAI rate limit / timeout on attempt " + count);

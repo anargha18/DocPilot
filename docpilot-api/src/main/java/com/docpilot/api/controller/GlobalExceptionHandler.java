@@ -29,6 +29,26 @@ public class GlobalExceptionHandler {
         throw ex;
     }
 
+    @ExceptionHandler(com.docpilot.common.ai.AiGenerationException.class)
+    public ResponseEntity<Map<String, Object>> handleAiGeneration(com.docpilot.common.ai.AiGenerationException ex) {
+        log.warn("AI generation failed: {}", ex.getMessage());
+        return ResponseEntity.status(HttpStatus.BAD_GATEWAY).body(Map.of(
+                "error", "AI Provider Error",
+                "message", "AI content generation failed. The document is unchanged; please try again.",
+                "timestamp", Instant.now()
+        ));
+    }
+
+    @ExceptionHandler(com.docpilot.common.storage.StorageException.class)
+    public ResponseEntity<Map<String, Object>> handleStorage(com.docpilot.common.storage.StorageException ex) {
+        log.error("Object storage failure: {}", ex.getMessage(), ex);
+        return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(Map.of(
+                "error", "Storage Unavailable",
+                "message", "Document storage is temporarily unavailable. Please try again later.",
+                "timestamp", Instant.now()
+        ));
+    }
+
     @ExceptionHandler(IllegalArgumentException.class)
     public ResponseEntity<Map<String, Object>> handleIllegalArgument(IllegalArgumentException ex) {
         log.warn("Bad request: {}", ex.getMessage());

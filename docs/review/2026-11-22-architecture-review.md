@@ -14,18 +14,18 @@ Status column: ✅ fixed · ⏳ open (planned phase in brackets).
 
 | ID | Finding | Where | Status |
 |---|---|---|---|
-| F-01 | `@Transactional` bypassed by self-invocation: `generateContent → this.doGenerateContent`, `REQUIRES_NEW markGenerationFailed`, `protected @Transactional handleSuccess/handleFailure`. Each `save()` commits separately → partial state on crash. | `ContentGenerationService`, `EmailService`, `SocialMediaService` | ⏳ [2] |
-| F-02 | Delivery services write an outbox row **and** send directly to Kafka → every `communication.sent/failed` event is published twice. | `EmailService/SocialMediaService.emitOutboxAndKafka` | ⏳ [2] |
+| F-01 | `@Transactional` bypassed by self-invocation: `generateContent → this.doGenerateContent`, `REQUIRES_NEW markGenerationFailed`, `protected @Transactional handleSuccess/handleFailure`. Each `save()` commits separately → partial state on crash. | `ContentGenerationService`, `EmailService`, `SocialMediaService` | ✅ Phase 2 (explicit `TransactionTemplate`; `DeliveryStateService`) |
+| F-02 | Delivery services write an outbox row **and** send directly to Kafka → every `communication.sent/failed` event is published twice. | `EmailService/SocialMediaService.emitOutboxAndKafka` | ✅ Phase 2 (outbox only; `OutboxWriter` requires a transaction) |
 | F-03 | Filename containing "fail"/"dlq" forced a DLQ in production; other test hooks in prod code (static `FORCE_FAILURE`, magic prompt strings, `X-Force-Failure`, always-on `DummyDlqConsumer`). | API + worker | ✅ Phase 0 |
-| F-04 | MinIO unavailable at startup → silent in-memory storage fallback in the API heap; worker cannot read it; lost on restart. Availability never re-checked. | `MinioStorageService` | ⏳ [2] |
+| F-04 | MinIO unavailable at startup → silent in-memory storage fallback in the API heap; worker cannot read it; lost on restart. Availability never re-checked. | `MinioStorageService` | ✅ Phase 2 (`S3StorageService`, no fallback, health indicator; ADR-0006) |
 | F-05 | LLM generation runs synchronously inside the HTTP request (with retries), contradicting the async architecture. | `POST /documents/{id}/communications` | ⏳ [4] |
-| F-06 | One DB transaction wraps MinIO download, Tika, embedding API and LLM call (connection-pool exhaustion). Re-processing appends duplicate vector chunks; old chunks never removed. | `DocumentAnalysisService.analyzeAndPersist` | ⏳ [2] |
-| F-07 | Idempotency is check-then-act across separate transactions → duplicate side effects (e.g. duplicate email) on crash or concurrency. | `IdempotentConsumerService` + consumers | ⏳ [2] |
-| F-08 | Outbox relay: no `FOR UPDATE SKIP LOCKED` (multi-replica duplicates), synchronous `send().get()` per row inside a DB transaction, published rows never purged. Worker relay config is dead (no `@EnableScheduling` in worker). | `OutboxRelay` | ⏳ [2] |
-| F-09 | Retry amplification: `RetryHelper` (3) inside circuit breaker inside Kafka `DefaultErrorHandler` (3) → up to 9 SMTP attempts; 3 s time limiter fires mid-backoff. | worker delivery | ⏳ [2] |
-| F-10 | Status bugs: generating on a non-`ANALYZED` document marks it `FAILED` permanently; one AI failure kills the document; after approval the other channel cannot be generated; `DocumentStatus.SENT` never set. | `ContentGenerationService`, `CommunicationReviewService` | ⏳ [2]/[3] |
+| F-06 | One DB transaction wraps MinIO download, Tika, embedding API and LLM call (connection-pool exhaustion). Re-processing appends duplicate vector chunks; old chunks never removed. | `DocumentAnalysisService.analyzeAndPersist` | ✅ Phase 2 (external calls outside transactions; chunks replaced per document) |
+| F-07 | Idempotency is check-then-act across separate transactions → duplicate side effects (e.g. duplicate email) on crash or concurrency. | `IdempotentConsumerService` + consumers | ✅ Phase 2 (claim inside the business transaction; delivery state machine) |
+| F-08 | Outbox relay: no `FOR UPDATE SKIP LOCKED` (multi-replica duplicates), synchronous `send().get()` per row inside a DB transaction, published rows never purged. Worker relay config is dead (no `@EnableScheduling` in worker). | `OutboxRelay` | ✅ Phase 2 (SKIP LOCKED, async batch, retention cleanup, runs in API and worker) |
+| F-09 | Retry amplification: `RetryHelper` (3) inside circuit breaker inside Kafka `DefaultErrorHandler` (3) → up to 9 SMTP attempts; 3 s time limiter fires mid-backoff. | worker delivery | ✅ Phase 2 (single retry layer; `Future`-based time limiter; Spring Framework 7 retry) |
+| F-10 | Status bugs: generating on a non-`ANALYZED` document marks it `FAILED` permanently; one AI failure kills the document; after approval the other channel cannot be generated; `DocumentStatus.SENT` never set. | `ContentGenerationService`, `CommunicationReviewService` | ✅ Phase 2 (no status damage on invalid/failed generation; SENT set; other channel allowed). Lifecycle separation: Phase 3 |
 | F-11 | Security: no ownership checks (any user reads/approves any document); in-memory users with "password"; JWT secret committed (yml + `k8s/02-secret.yaml`); CORS `*` with credentials; 500 responses leak exception messages; no upload size/MIME validation; client filename used unsanitized in storage key; rate limiter never wired. | API | ⏳ [5] |
-| F-12 | Two IDs per event (`X-Event-Id` header = outbox id, payload `eventId` = another UUID); `DocumentUploadedEvent.eventId` never set; no schema versioning. | events | ⏳ [2] |
+| F-12 | Two IDs per event (`X-Event-Id` header = outbox id, payload `eventId` = another UUID); `DocumentUploadedEvent.eventId` never set; no schema versioning. | events | ✅ Phase 2 (event id = outbox id; `X-Schema-Version` header) |
 
 ## Architecture & code design
 
@@ -46,7 +46,7 @@ Status column: ✅ fixed · ⏳ open (planned phase in brackets).
 | F-25 | Duplicates / dead code: worker `ai/Mock*` subclasses, `Document.getFileName/setFileName`, three Dockerfiles, duplicate Grafana dashboard folder, misnested worker docker-profile config. | ✅ Phase 0 |
 | F-26 | API and worker tests run on H2 while production is Postgres (dialect/feature drift, e.g. JSONB, pgvector, `SKIP LOCKED`). | ⏳ [2]/[3] |
 | F-27 | (Found 2026-11-29) `SecurityAuthenticationIntegrationTest`, `DocumentAnalysisLivePipelineIntegrationTest`, `PgVectorAnalysisIntegrationTest` silently need the local Compose stack (Postgres :5432, Redis :6379, Kafka, MinIO); they fail when it is not running. | ✅ Phase 1 (Testcontainers) |
-| F-28 | (Found 2026-11-29) MinIO no longer publishes `minio/minio` / `minio/mc` images; Compose, k8s and one Testcontainers test only work with a locally cached image. | ⏳ owner decision |
+| F-28 | (Found 2026-11-29) MinIO no longer publishes `minio/minio` / `minio/mc` images; Compose, k8s and one Testcontainers test only work with a locally cached image. | ✅ Phase 2 (AWS SDK v2 S3 client + RustFS; ADR-0006) |
 
 ## Database findings (to be addressed in Phase 3)
 

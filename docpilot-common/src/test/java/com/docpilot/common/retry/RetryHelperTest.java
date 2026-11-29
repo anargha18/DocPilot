@@ -13,18 +13,12 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
 class RetryHelperTest {
 
     @Mock
     private ObjectProvider<DocPilotMetrics> metricsProvider;
-
-    @Mock
-    private DocPilotMetrics docPilotMetrics;
 
     private RetryHelper retryHelper;
 
@@ -34,47 +28,42 @@ class RetryHelperTest {
     }
 
     @Test
-    @DisplayName("executeWithRetry should succeed on first attempt if no exception")
-    void executeWithRetry_FirstAttemptSuccess() {
-        String result = retryHelper.executeWithRetry(context -> "success");
+    @DisplayName("Succeeds on the first attempt without retrying")
+    void firstAttemptSuccess() {
+        AtomicInteger attempts = new AtomicInteger();
+        String result = retryHelper.execute("op", () -> {
+            attempts.incrementAndGet();
+            return "success";
+        });
         assertThat(result).isEqualTo("success");
+        assertThat(attempts.get()).isEqualTo(1);
     }
 
     @Test
-    @DisplayName("executeWithRetry should retry on transient exception and succeed")
-    void executeWithRetry_RetryAndSucceed() {
-        AtomicInteger attempts = new AtomicInteger(0);
-
-        String result = retryHelper.executeWithRetry(context -> {
+    @DisplayName("Retries a transient failure and returns the eventual result")
+    void retriesThenSucceeds() {
+        AtomicInteger attempts = new AtomicInteger();
+        String result = retryHelper.execute("op", () -> {
             if (attempts.incrementAndGet() < 2) {
                 throw new RuntimeException("Transient network hiccup");
             }
             return "recovered";
         });
-
         assertThat(result).isEqualTo("recovered");
         assertThat(attempts.get()).isEqualTo(2);
     }
 
     @Test
-    @DisplayName("executeWithRetry should exhaust retries and throw exception when max attempts reached")
-    void executeWithRetry_ExhaustRetries_Throws() {
-        AtomicInteger attempts = new AtomicInteger(0);
-
-        assertThatThrownBy(() -> retryHelper.executeWithRetry(context -> {
+    @DisplayName("After max attempts, rethrows the last exception unchanged")
+    void exhaustsAndRethrowsLastException() {
+        AtomicInteger attempts = new AtomicInteger();
+        assertThatThrownBy(() -> retryHelper.execute("op", () -> {
             attempts.incrementAndGet();
             throw new IllegalStateException("Persistent failure");
         }))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessage("Persistent failure");
-
         assertThat(attempts.get()).isEqualTo(3);
-    }
-
-    @Test
-    @DisplayName("executeCallable should execute Callable and handle exceptions")
-    void executeCallable_Success() throws Exception {
-        String result = retryHelper.executeCallable(() -> "callable-ok");
-        assertThat(result).isEqualTo("callable-ok");
+        assertThat(retryHelper.getMaxAttempts()).isEqualTo(3);
     }
 }

@@ -26,6 +26,7 @@ subprojects {
         imports {
             mavenBom org.springframework.boot.gradle.plugin.SpringBootPlugin.BOM_COORDINATES
             mavenBom 'org.springframework.ai:spring-ai-bom:2.1.0'
+            mavenBom 'software.amazon.awssdk:bom:2.59.11'
         }
     }
 

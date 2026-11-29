@@ -6,13 +6,14 @@ import com.docpilot.common.domain.ActionType;
 import com.docpilot.common.domain.ActivityLog;
 import com.docpilot.common.domain.Document;
 import com.docpilot.common.domain.DocumentStatus;
-import com.docpilot.common.domain.OutboxEvent;
+import com.docpilot.common.event.DocumentUploadedEvent;
 import com.docpilot.common.observability.DocPilotTracer;
 import com.docpilot.common.repository.ActivityLogRepository;
 import com.docpilot.common.repository.DocumentRepository;
-import com.docpilot.common.repository.OutboxEventRepository;
+import com.docpilot.common.outbox.OutboxWriter;
+import com.docpilot.common.storage.StorageException;
 import com.docpilot.common.storage.StorageService;
-import tools.jackson.databind.ObjectMapper;
+import com.docpilot.common.testsupport.NoOpTransactionManager;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -28,6 +29,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Function;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -49,7 +51,7 @@ class DocumentServiceTest {
     private ActivityLogRepository activityLogRepository;
 
     @Mock
-    private OutboxEventRepository outboxEventRepository;
+    private OutboxWriter outboxWriter;
 
     @Mock
     private StorageService storageService;
@@ -57,20 +59,18 @@ class DocumentServiceTest {
     @Mock
     private ObjectProvider<DocPilotTracer> tracerProvider;
 
-    private ObjectMapper objectMapper;
     private DocumentService documentService;
 
     @BeforeEach
     void setUp() {
-        objectMapper = new ObjectMapper();
         lenient().when(tracerProvider.getIfAvailable()).thenReturn(null);
         documentService = new DocumentService(
                 documentRepository,
                 activityLogRepository,
-                outboxEventRepository,
+                outboxWriter,
                 storageService,
-                objectMapper,
-                tracerProvider
+                tracerProvider,
+                new NoOpTransactionManager()
         );
     }
 
@@ -109,11 +109,6 @@ class DocumentServiceTest {
 
         when(activityLogRepository.save(any(ActivityLog.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
-        when(outboxEventRepository.save(any(OutboxEvent.class))).thenAnswer(invocation -> {
-            OutboxEvent outbox = invocation.getArgument(0);
-            outbox.setId(UUID.randomUUID());
-            return outbox;
-        });
 
         DocumentResponse response = documentService.uploadDocument(file);
 
@@ -140,13 +135,30 @@ class DocumentServiceTest {
         assertThat(capturedLog.getDocumentId()).isEqualTo(docId);
         assertThat(capturedLog.getActionType()).isEqualTo(ActionType.DOCUMENT_UPLOADED.name());
 
-        // Verify OutboxEvent persisted
-        ArgumentCaptor<OutboxEvent> outboxCaptor = ArgumentCaptor.forClass(OutboxEvent.class);
-        verify(outboxEventRepository).save(outboxCaptor.capture());
-        OutboxEvent capturedOutbox = outboxCaptor.getValue();
-        assertThat(capturedOutbox.getAggregateId()).isEqualTo(docId.toString());
-        assertThat(capturedOutbox.getEventType()).isEqualTo("document.uploaded");
-        assertThat(capturedOutbox.isPublished()).isFalse();
+        // Verify the outbox event; the payload carries the outbox event id (F-12)
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Function<UUID, Object>> payloadCaptor = ArgumentCaptor.forClass(Function.class);
+        verify(outboxWriter).append(eq("DOCUMENT"), eq(docId.toString()), eq("document.uploaded"),
+                payloadCaptor.capture(), any(), any());
+        UUID eventId = UUID.randomUUID();
+        DocumentUploadedEvent payload = (DocumentUploadedEvent) payloadCaptor.getValue().apply(eventId);
+        assertThat(payload.getEventId()).isEqualTo(eventId);
+        assertThat(payload.getDocumentId()).isEqualTo(docId);
+        assertThat(payload.getStorageKey()).isEqualTo(generatedKey);
+    }
+
+    @Test
+    @DisplayName("F-04: when object storage fails, the upload fails and no database rows or events are written")
+    void uploadDocument_StorageDown_FailsWithoutWrites() {
+        MockMultipartFile file = new MockMultipartFile("file", "q3_report.pdf", "application/pdf", "data".getBytes());
+        when(storageService.upload(anyString(), any(), anyString()))
+                .thenThrow(new StorageException("connection refused", null));
+
+        assertThatThrownBy(() -> documentService.uploadDocument(file)).isInstanceOf(StorageException.class);
+
+        verify(documentRepository, never()).save(any());
+        verify(activityLogRepository, never()).save(any());
+        verify(outboxWriter, never()).append(any(), any(), any(), any(), any(), any());
     }
 
     @Test

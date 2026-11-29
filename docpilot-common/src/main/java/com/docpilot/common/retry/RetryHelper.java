@@ -1,91 +1,88 @@
 package com.docpilot.common.retry;
 
+import com.docpilot.common.observability.DocPilotMetrics;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.retry.RecoveryCallback;
-import org.springframework.retry.RetryCallback;
-import org.springframework.retry.RetryContext;
-import org.springframework.retry.RetryListener;
-import org.springframework.retry.annotation.EnableRetry;
-import org.springframework.retry.backoff.ExponentialBackOffPolicy;
-import org.springframework.retry.policy.SimpleRetryPolicy;
-import org.springframework.retry.support.RetryTemplate;
+import org.springframework.core.retry.RetryException;
+import org.springframework.core.retry.RetryListener;
+import org.springframework.core.retry.RetryPolicy;
+import org.springframework.core.retry.RetryTemplate;
+import org.springframework.core.retry.Retryable;
 import org.springframework.stereotype.Component;
 
-import java.util.concurrent.Callable;
+import java.time.Duration;
+import java.util.function.Supplier;
 
+/**
+ * In-process retry with exponential backoff, built on Spring Framework 7 core retry.
+ *
+ * <p>Retry policy (finding F-09): only one layer may retry a given call.
+ * <ul>
+ *   <li>Kafka consumers do <b>not</b> use this helper; the Kafka error handler retries the whole record and then
+ *       routes it to the DLQ.</li>
+ *   <li>Object storage relies on the AWS SDK's own retry strategy.</li>
+ *   <li>This helper is for synchronous request paths with no outer retry (e.g. AI generation in the API).</li>
+ * </ul>
+ */
 @Slf4j
 @Component
-@EnableRetry
 public class RetryHelper {
 
     private final RetryTemplate retryTemplate;
+    private final long maxAttempts;
 
     public RetryHelper(
-            @Value("${docpilot.retry.max-attempts:3}") int maxAttempts,
+            @Value("${docpilot.retry.max-attempts:3}") long maxAttempts,
             @Value("${docpilot.retry.initial-interval-ms:1000}") long initialIntervalMs,
             @Value("${docpilot.retry.multiplier:2.0}") double multiplier,
             @Value("${docpilot.retry.max-interval-ms:10000}") long maxIntervalMs,
-            org.springframework.beans.factory.ObjectProvider<com.docpilot.common.observability.DocPilotMetrics> metricsProvider
+            ObjectProvider<DocPilotMetrics> metricsProvider
     ) {
-        this.retryTemplate = new RetryTemplate();
-
-        SimpleRetryPolicy retryPolicy = new SimpleRetryPolicy();
-        retryPolicy.setMaxAttempts(maxAttempts);
-
-        ExponentialBackOffPolicy backOffPolicy = new ExponentialBackOffPolicy();
-        backOffPolicy.setInitialInterval(initialIntervalMs);
-        backOffPolicy.setMultiplier(multiplier);
-        backOffPolicy.setMaxInterval(maxIntervalMs);
-
-        this.retryTemplate.setRetryPolicy(retryPolicy);
-        this.retryTemplate.setBackOffPolicy(backOffPolicy);
-
-        this.retryTemplate.registerListener(new RetryListener() {
+        this.maxAttempts = Math.max(1, maxAttempts);
+        RetryPolicy policy = RetryPolicy.builder()
+                .maxRetries(this.maxAttempts - 1)
+                .delay(Duration.ofMillis(initialIntervalMs))
+                .multiplier(multiplier)
+                .maxDelay(Duration.ofMillis(maxIntervalMs))
+                .build();
+        this.retryTemplate = new RetryTemplate(policy);
+        this.retryTemplate.setRetryListener(new RetryListener() {
             @Override
-            public <T, E extends Throwable> void onError(
-                    RetryContext context,
-                    RetryCallback<T, E> callback,
-                    Throwable throwable
-            ) {
-                log.warn("External call retry attempt {}/{} failed due to {}: {}. Retrying...",
-                        context.getRetryCount(), maxAttempts, throwable.getClass().getSimpleName(), throwable.getMessage());
-                metricsProvider.ifAvailable(m -> m.recordRetry("external_call", throwable != null ? throwable.getClass().getSimpleName() : "unknown"));
+            public void beforeRetry(RetryPolicy retryPolicy, Retryable<?> retryable) {
+                log.warn("Call [{}] failed; retrying with backoff", retryable.getName());
+                metricsProvider.ifAvailable(m -> m.recordRetry("external_call", retryable.getName()));
             }
         });
     }
 
-    public <T, E extends Throwable> T executeWithRetry(RetryCallback<T, E> callback) throws E {
-        return retryTemplate.execute(callback);
-    }
+    /**
+     * Runs the call, retrying on any exception. When all attempts fail, the last exception is rethrown
+     * unchanged if it is unchecked, otherwise wrapped in an {@link IllegalStateException}.
+     */
+    public <T> T execute(String name, Supplier<T> call) {
+        try {
+            return retryTemplate.execute(new Retryable<T>() {
+                @Override
+                public T execute() {
+                    return call.get();
+                }
 
-    public <T, E extends Throwable> T executeWithRetry(
-            RetryCallback<T, E> callback,
-            RecoveryCallback<T> recoveryCallback
-    ) throws E {
-        return retryTemplate.execute(callback, recoveryCallback);
-    }
-
-    public void executeWithRetry(Runnable runnable) {
-        retryTemplate.execute(context -> {
-            runnable.run();
-            return null;
-        });
-    }
-
-    public <T> T executeCallable(Callable<T> callable) throws Exception {
-        return retryTemplate.execute(context -> {
-            try {
-                return callable.call();
-            } catch (RuntimeException re) {
+                @Override
+                public String getName() {
+                    return name;
+                }
+            });
+        } catch (RetryException e) {
+            Throwable last = e.getLastException() != null ? e.getLastException() : e;
+            if (last instanceof RuntimeException re) {
                 throw re;
-            } catch (Exception ex) {
-                throw new RuntimeException(ex);
             }
-        });
+            throw new IllegalStateException("Call [" + name + "] failed after " + maxAttempts + " attempts", last);
+        }
     }
 
-    public RetryTemplate getRetryTemplate() {
-        return retryTemplate;
+    public long getMaxAttempts() {
+        return maxAttempts;
     }
 }

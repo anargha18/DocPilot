@@ -4,6 +4,7 @@ import com.docpilot.common.domain.CommunicationType;
 import com.docpilot.common.event.ContentApprovedEvent;
 import com.docpilot.common.event.KafkaTopics;
 import com.docpilot.common.idempotency.IdempotentConsumerService;
+import com.docpilot.worker.delivery.DeliveryOutcome;
 import com.docpilot.worker.service.SocialMediaService;
 import tools.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
@@ -97,17 +98,11 @@ public class SocialMediaDeliveryConsumer {
         }
 
         try {
-            boolean delivered = socialMediaService.deliver(communicationId);
-            if (!delivered) {
-                log.error("Social media delivery failed for communication [{}] (eventId={}). Triggering retry/DLQ.",
-                        communicationId, eventId);
-                if (stageScope != null) {
-                    stageScope.markFailed(new RuntimeException("Social media delivery failed"));
-                }
+            DeliveryOutcome outcome = socialMediaService.deliver(communicationId, eventId, CONSUMER_NAME);
+            if (outcome == DeliveryOutcome.FAILED) {
+                // Throwing hands the record to the Kafka error handler: retry with backoff, then DLQ
                 throw new RuntimeException("Social media delivery failed for communication: " + communicationId);
             }
-
-            idempotentConsumerService.markAsProcessed(eventId, CONSUMER_NAME, null);
         } catch (Exception e) {
             if (stageScope != null) {
                 stageScope.markFailed(e);

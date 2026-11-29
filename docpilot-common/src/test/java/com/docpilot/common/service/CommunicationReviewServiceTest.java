@@ -7,13 +7,11 @@ import com.docpilot.common.domain.CommunicationStatus;
 import com.docpilot.common.domain.CommunicationType;
 import com.docpilot.common.domain.Document;
 import com.docpilot.common.domain.DocumentStatus;
-import com.docpilot.common.domain.OutboxEvent;
 import com.docpilot.common.observability.DocPilotTracer;
 import com.docpilot.common.repository.ActivityLogRepository;
 import com.docpilot.common.repository.CommunicationRepository;
 import com.docpilot.common.repository.DocumentRepository;
-import com.docpilot.common.repository.OutboxEventRepository;
-import tools.jackson.databind.ObjectMapper;
+import com.docpilot.common.outbox.OutboxWriter;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -30,6 +28,7 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -48,24 +47,21 @@ class CommunicationReviewServiceTest {
     private ActivityLogRepository activityLogRepository;
 
     @Mock
-    private OutboxEventRepository outboxEventRepository;
+    private OutboxWriter outboxWriter;
 
     @Mock
     private ObjectProvider<DocPilotTracer> tracerProvider;
 
-    private ObjectMapper objectMapper;
     private CommunicationReviewService reviewService;
 
     @BeforeEach
     void setUp() {
-        objectMapper = new ObjectMapper();
         lenient().when(tracerProvider.getIfAvailable()).thenReturn(null);
         reviewService = new CommunicationReviewService(
                 communicationRepository,
                 documentRepository,
                 activityLogRepository,
-                outboxEventRepository,
-                objectMapper,
+                outboxWriter,
                 tracerProvider
         );
     }
@@ -180,7 +176,6 @@ class CommunicationReviewServiceTest {
         when(communicationRepository.findById(commId)).thenReturn(Optional.of(comm));
         when(communicationRepository.save(any())).thenAnswer(i -> i.getArgument(0));
         when(documentRepository.save(any())).thenAnswer(i -> i.getArgument(0));
-        when(outboxEventRepository.save(any())).thenAnswer(i -> i.getArgument(0));
 
         Communication approved = reviewService.approveCommunication(commId);
 
@@ -188,9 +183,8 @@ class CommunicationReviewServiceTest {
 
         verify(documentRepository).save(any(Document.class));
 
-        ArgumentCaptor<OutboxEvent> outboxCaptor = ArgumentCaptor.forClass(OutboxEvent.class);
-        verify(outboxEventRepository).save(outboxCaptor.capture());
-        assertThat(outboxCaptor.getValue().getEventType()).isEqualTo("content.approved");
+        verify(outboxWriter).append(eq("COMMUNICATION"), eq(commId.toString()), eq("content.approved"),
+                any(), any(), any());
 
         ArgumentCaptor<ActivityLog> logCaptor = ArgumentCaptor.forClass(ActivityLog.class);
         verify(activityLogRepository).save(logCaptor.capture());
@@ -231,5 +225,39 @@ class CommunicationReviewServiceTest {
 
         assertThat(rejected.getStatus()).isEqualTo(CommunicationStatus.REJECTED);
         verify(activityLogRepository).save(any(ActivityLog.class));
+    }
+
+    @Test
+    @DisplayName("F-10: rejecting a draft returns a PENDING_APPROVAL document to ANALYZED")
+    void rejectCommunication_PendingDocument_BackToAnalyzed() {
+        UUID commId = UUID.randomUUID();
+        Document doc = createTestDocument();
+        doc.setStatus(DocumentStatus.PENDING_APPROVAL);
+        Communication comm = Communication.builder().status(CommunicationStatus.DRAFT).document(doc).build();
+        comm.setId(commId);
+        when(communicationRepository.findById(commId)).thenReturn(Optional.of(comm));
+        when(communicationRepository.save(any())).thenAnswer(i -> i.getArgument(0));
+
+        reviewService.rejectCommunication(commId);
+
+        assertThat(doc.getStatus()).isEqualTo(DocumentStatus.ANALYZED);
+        verify(documentRepository).save(doc);
+    }
+
+    @Test
+    @DisplayName("F-10: rejecting a second-channel draft does not pull an APPROVED document back to ANALYZED")
+    void rejectCommunication_ApprovedDocument_KeepsStatus() {
+        UUID commId = UUID.randomUUID();
+        Document doc = createTestDocument();
+        doc.setStatus(DocumentStatus.APPROVED);
+        Communication comm = Communication.builder().status(CommunicationStatus.DRAFT).document(doc).build();
+        comm.setId(commId);
+        when(communicationRepository.findById(commId)).thenReturn(Optional.of(comm));
+        when(communicationRepository.save(any())).thenAnswer(i -> i.getArgument(0));
+
+        reviewService.rejectCommunication(commId);
+
+        assertThat(doc.getStatus()).isEqualTo(DocumentStatus.APPROVED);
+        verify(documentRepository, never()).save(any(Document.class));
     }
 }

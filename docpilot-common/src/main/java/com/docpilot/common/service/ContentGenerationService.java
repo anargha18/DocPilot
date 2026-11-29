@@ -1,5 +1,6 @@
 package com.docpilot.common.service;
 
+import com.docpilot.common.ai.AiGenerationException;
 import com.docpilot.common.domain.ActionType;
 import com.docpilot.common.domain.ActivityLog;
 import com.docpilot.common.domain.Communication;
@@ -8,46 +9,83 @@ import com.docpilot.common.domain.CommunicationType;
 import com.docpilot.common.domain.Document;
 import com.docpilot.common.domain.DocumentAnalysis;
 import com.docpilot.common.domain.DocumentStatus;
-import com.docpilot.common.domain.OutboxEvent;
 import com.docpilot.common.event.ContentGeneratedEvent;
 import com.docpilot.common.event.KafkaTopics;
+import com.docpilot.common.observability.CorrelationContext;
+import com.docpilot.common.observability.DocPilotTracer;
+import com.docpilot.common.outbox.OutboxWriter;
 import com.docpilot.common.repository.ActivityLogRepository;
 import com.docpilot.common.repository.CommunicationRepository;
 import com.docpilot.common.repository.DocumentAnalysisRepository;
 import com.docpilot.common.repository.DocumentRepository;
-import com.docpilot.common.repository.OutboxEventRepository;
 import com.docpilot.common.retry.RetryHelper;
-import tools.jackson.core.JacksonException;
-import tools.jackson.databind.ObjectMapper;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.prompt.PromptTemplate;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Propagation;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Instant;
+import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
+/**
+ * Generates an email or social-media draft for an analyzed document.
+ *
+ * <p>Transaction design (findings F-01, F-10):
+ * <ol>
+ *   <li>Read and validate the document and its analysis (no status change if invalid).</li>
+ *   <li>Retrieve RAG chunks and call the LLM <b>outside</b> any database transaction.</li>
+ *   <li>Persist the draft, document status, activity log and outbox event in <b>one</b> explicit transaction.</li>
+ * </ol>
+ * An AI failure records a FAILED activity entry but leaves the document usable, so the user can try again.
+ */
 @Slf4j
 @Service
-@RequiredArgsConstructor
 public class ContentGenerationService {
+
+    /** Document states from which a draft may not be generated (analysis not finished yet). */
+    private static final Set<DocumentStatus> NOT_READY = EnumSet.of(DocumentStatus.UPLOADED, DocumentStatus.ANALYZING);
+    private static final int SOCIAL_MAX_CHARS = 280;
 
     private final DocumentRepository documentRepository;
     private final DocumentAnalysisRepository documentAnalysisRepository;
     private final CommunicationRepository communicationRepository;
     private final ActivityLogRepository activityLogRepository;
-    private final OutboxEventRepository outboxEventRepository;
+    private final OutboxWriter outboxWriter;
     private final DocumentEmbeddingService documentEmbeddingService;
     private final ChatClient chatClient;
     private final RetryHelper retryHelper;
-    private final ObjectMapper objectMapper;
-    private final org.springframework.beans.factory.ObjectProvider<com.docpilot.common.observability.DocPilotTracer> tracerProvider;
+    private final ObjectProvider<DocPilotTracer> tracerProvider;
+    private final TransactionTemplate transactionTemplate;
+
+    public ContentGenerationService(DocumentRepository documentRepository,
+                                    DocumentAnalysisRepository documentAnalysisRepository,
+                                    CommunicationRepository communicationRepository,
+                                    ActivityLogRepository activityLogRepository,
+                                    OutboxWriter outboxWriter,
+                                    DocumentEmbeddingService documentEmbeddingService,
+                                    ChatClient chatClient,
+                                    RetryHelper retryHelper,
+                                    ObjectProvider<DocPilotTracer> tracerProvider,
+                                    PlatformTransactionManager transactionManager) {
+        this.documentRepository = documentRepository;
+        this.documentAnalysisRepository = documentAnalysisRepository;
+        this.communicationRepository = communicationRepository;
+        this.activityLogRepository = activityLogRepository;
+        this.outboxWriter = outboxWriter;
+        this.documentEmbeddingService = documentEmbeddingService;
+        this.chatClient = chatClient;
+        this.retryHelper = retryHelper;
+        this.tracerProvider = tracerProvider;
+        this.transactionTemplate = new TransactionTemplate(transactionManager);
+    }
 
     private static final String EMAIL_SYSTEM_TEMPLATE = """
             You are an expert organizational communications officer for DocPilot.
@@ -109,47 +147,47 @@ public class ContentGenerationService {
             throw new IllegalArgumentException("CommunicationType cannot be null");
         }
 
+        // 1. Read + validate (no writes on invalid input)
         Document document = documentRepository.findById(documentId)
                 .orElseThrow(() -> new IllegalArgumentException("Document not found: " + documentId));
-
-        if (document.getStatus() != DocumentStatus.ANALYZED
-                && document.getStatus() != DocumentStatus.PENDING_APPROVAL
-                && document.getStatus() != DocumentStatus.GENERATING) {
-            markGenerationFailed(documentId, type, "Document is in status " + document.getStatus()
-                    + ", but must be ANALYZED to generate communications");
-            throw new IllegalStateException("Document [" + documentId + "] is in status " + document.getStatus()
-                    + ", but must be ANALYZED to generate communications");
+        if (NOT_READY.contains(document.getStatus())) {
+            throw new IllegalStateException("Document [" + documentId + "] is still " + document.getStatus()
+                    + "; communications can be generated once analysis has finished");
         }
+        DocumentAnalysis analysis = documentAnalysisRepository.findByDocumentId(documentId)
+                .orElseThrow(() -> new IllegalStateException("Document [" + documentId + "] has no analysis"));
 
-        DocumentAnalysis analysis = documentAnalysisRepository.findByDocumentId(documentId).orElse(null);
-        if (analysis == null) {
-            markGenerationFailed(documentId, type, "Document has not been analyzed yet");
-            throw new IllegalStateException("Document [" + documentId + "] has not been analyzed yet");
-        }
+        String correlationId = document.getCorrelationId() != null && !document.getCorrelationId().isBlank()
+                ? document.getCorrelationId()
+                : CorrelationContext.getOrGenerateCorrelationId(null);
+        CorrelationContext.setCorrelationId(correlationId);
 
-        String correlationId = document.getCorrelationId();
-        if (correlationId == null || correlationId.isBlank()) {
-            correlationId = com.docpilot.common.observability.CorrelationContext.getOrGenerateCorrelationId(null);
-            document.setCorrelationId(correlationId);
-        } else {
-            com.docpilot.common.observability.CorrelationContext.setCorrelationId(correlationId);
-        }
-
-        com.docpilot.common.observability.DocPilotTracer tracer = tracerProvider.getIfAvailable();
-        com.docpilot.common.observability.DocPilotTracer.TraceScope stageScope = null;
-        if (tracer != null) {
-            stageScope = tracer.startStageSpan("generation", correlationId, documentId.toString(), document.getTraceParent());
-        }
-
+        DocPilotTracer tracer = tracerProvider.getIfAvailable();
+        DocPilotTracer.TraceScope stageScope = tracer != null
+                ? tracer.startStageSpan("generation", correlationId, documentId.toString(), document.getTraceParent())
+                : null;
         try {
-            return doGenerateContent(document, analysis, type, tone, targetPlatform, stageScope);
-        } catch (Exception e) {
-            if (stageScope != null) {
-                stageScope.markFailed(e);
+            // 2. RAG + LLM outside any transaction
+            String effectiveTone = (tone != null && !tone.isBlank()) ? tone : "Adapted to " + analysis.getCategory() + " context";
+            String effectivePlatform = (targetPlatform != null && !targetPlatform.isBlank()) ? targetPlatform : "X/Twitter";
+            String generatedContent;
+            try {
+                String chunks = retrieveChunks(documentId, analysis, type);
+                generatedContent = executePrompt(type, analysis, chunks, effectiveTone, effectivePlatform);
+            } catch (RuntimeException e) {
+                if (stageScope != null) {
+                    stageScope.markFailed(e);
+                }
+                recordGenerationFailure(documentId, type, e);
+                throw new AiGenerationException("AI content generation failed for document " + documentId, e);
             }
-            log.error("Content generation failed for document [{}] (type: {}): {}", documentId, type, e.getMessage(), e);
-            markGenerationFailed(documentId, type, e.getMessage());
-            throw new RuntimeException("Content generation failed: " + e.getMessage(), e);
+            if (type == CommunicationType.SOCIAL && generatedContent.length() > SOCIAL_MAX_CHARS) {
+                generatedContent = generatedContent.substring(0, SOCIAL_MAX_CHARS - 3) + "...";
+            }
+
+            // 3. Persist everything atomically
+            String traceParent = stageScope != null ? stageScope.getTraceParent() : document.getTraceParent();
+            return persistDraft(documentId, type, targetPlatform, generatedContent, correlationId, traceParent);
         } finally {
             if (stageScope != null) {
                 stageScope.close();
@@ -157,232 +195,132 @@ public class ContentGenerationService {
         }
     }
 
-    @Transactional
-    public Communication doGenerateContent(Document document, DocumentAnalysis analysis, CommunicationType type,
-                                           String tone, String targetPlatform) {
-        return doGenerateContent(document, analysis, type, tone, targetPlatform, null);
+    private Communication persistDraft(UUID documentId, CommunicationType type, String targetPlatform,
+                                       String generatedContent, String correlationId, String traceParent) {
+        return transactionTemplate.execute(status -> {
+            Document document = documentRepository.findById(documentId)
+                    .orElseThrow(() -> new IllegalArgumentException("Document not found: " + documentId));
+
+            ActionType selectionAction = type == CommunicationType.EMAIL ? ActionType.EMAIL_SELECTED : ActionType.SOCIAL_SELECTED;
+            activityLogRepository.save(ActivityLog.builder()
+                    .documentId(documentId)
+                    .actionType(selectionAction)
+                    .details("User selected communication channel: " + type + (targetPlatform != null ? " (" + targetPlatform + ")" : ""))
+                    .timestamp(Instant.now())
+                    .build());
+
+            Communication communication = communicationRepository.save(Communication.builder()
+                    .document(document)
+                    .type(type)
+                    .generatedContent(generatedContent)
+                    .status(CommunicationStatus.DRAFT)
+                    .correlationId(correlationId)
+                    .build());
+
+            // Only move the document forward; never pull an APPROVED/SENT document back (F-10)
+            if (document.getStatus() == DocumentStatus.ANALYZED || document.getStatus() == DocumentStatus.FAILED
+                    || document.getStatus() == DocumentStatus.GENERATING) {
+                document.setStatus(DocumentStatus.PENDING_APPROVAL);
+                documentRepository.save(document);
+            }
+
+            activityLogRepository.save(ActivityLog.builder()
+                    .documentId(documentId)
+                    .actionType(ActionType.CONTENT_GENERATED)
+                    .details("Generated " + type + " communication (id: " + communication.getId() + ")")
+                    .timestamp(Instant.now())
+                    .build());
+
+            UUID communicationId = communication.getId();
+            outboxWriter.append("COMMUNICATION", communicationId.toString(), KafkaTopics.CONTENT_GENERATED,
+                    eventId -> ContentGeneratedEvent.builder()
+                            .eventId(eventId)
+                            .documentId(documentId)
+                            .communicationId(communicationId)
+                            .correlationId(correlationId)
+                            .type(type)
+                            .generatedContent(generatedContent)
+                            .status(CommunicationStatus.DRAFT)
+                            .generatedAt(Instant.now())
+                            .build(),
+                    correlationId, traceParent);
+
+            log.info("Generated {} draft [{}] for document [{}] (correlationId: {})", type, communicationId, documentId, correlationId);
+            return communication;
+        });
     }
 
-    @Transactional
-    public Communication doGenerateContent(Document document, DocumentAnalysis analysis, CommunicationType type,
-                                           String tone, String targetPlatform,
-                                           com.docpilot.common.observability.DocPilotTracer.TraceScope stageScope) {
-        UUID documentId = document.getId();
-        String correlationId = document.getCorrelationId();
+    /** Records a failed generation attempt without changing the document's status. */
+    private void recordGenerationFailure(UUID documentId, CommunicationType type, Exception error) {
+        log.error("Content generation failed for document [{}] (type: {}): {}", documentId, type, error.getMessage(), error);
+        try {
+            transactionTemplate.executeWithoutResult(status -> activityLogRepository.save(ActivityLog.builder()
+                    .documentId(documentId)
+                    .actionType(ActionType.FAILED)
+                    .details("Content generation failed for " + type + ": " + error.getClass().getSimpleName())
+                    .timestamp(Instant.now())
+                    .build()));
+        } catch (RuntimeException logError) {
+            log.error("Could not record generation failure for document [{}]: {}", documentId, logError.getMessage());
+        }
+    }
 
-        // 1. Record selection ActivityLog
-        ActionType selectionAction = (type == CommunicationType.EMAIL) ? ActionType.EMAIL_SELECTED : ActionType.SOCIAL_SELECTED;
-        ActivityLog selectionLog = ActivityLog.builder()
-                .documentId(documentId)
-                .actionType(selectionAction)
-                .details("User selected communication channel: " + type + (targetPlatform != null ? " (" + targetPlatform + ")" : ""))
-                .timestamp(Instant.now())
-                .build();
-        activityLogRepository.save(selectionLog);
-
-        // 2. Transition document to GENERATING
-        document.setStatus(DocumentStatus.GENERATING);
-        document = documentRepository.save(document);
-
-        // 3. RAG Retrieval from pgvector
+    private String retrieveChunks(UUID documentId, DocumentAnalysis analysis, CommunicationType type) {
         String query = (type == CommunicationType.EMAIL ? "Email communication details: " : "Social media highlights: ")
                 + analysis.getSummary();
-        List<org.springframework.ai.document.Document> chunks = documentEmbeddingService.similaritySearchByDocument(documentId, query, 4);
+        List<org.springframework.ai.document.Document> chunks =
+                documentEmbeddingService.similaritySearchByDocument(documentId, query, 4);
 
-        StringBuilder chunksBuilder = new StringBuilder();
-        if (chunks != null && !chunks.isEmpty()) {
+        StringBuilder builder = new StringBuilder();
+        if (!chunks.isEmpty()) {
             for (int i = 0; i < chunks.size(); i++) {
-                chunksBuilder.append("Chunk ").append(i + 1).append(":\n")
-                        .append(chunks.get(i).getText()).append("\n\n");
+                builder.append("Chunk ").append(i + 1).append(":\n").append(chunks.get(i).getText()).append("\n\n");
             }
         } else {
-            // Fallback to analysis context/summary if vector store has no chunks yet
-            chunksBuilder.append(analysis.getSummary()).append("\n");
+            // No chunks stored yet: fall back to the analysis itself
+            builder.append(analysis.getSummary()).append("\n");
             if (analysis.getExtractedContext() != null) {
-                chunksBuilder.append(analysis.getExtractedContext()).append("\n");
+                builder.append(analysis.getExtractedContext()).append("\n");
             }
         }
-        String chunksContext = chunksBuilder.toString().trim();
-
-        // 4. Spring AI Prompt Template generation
-        String effectiveTone = (tone != null && !tone.isBlank()) ? tone : "Adapted to " + analysis.getCategory() + " context";
-        String effectivePlatform = (targetPlatform != null && !targetPlatform.isBlank()) ? targetPlatform : "X/Twitter";
-
-        String generatedContent = executePrompt(type, analysis, chunksContext, effectiveTone, effectivePlatform);
-
-        if (type == CommunicationType.SOCIAL && generatedContent.length() > 280) {
-            generatedContent = generatedContent.substring(0, 277) + "...";
-        }
-
-        // 5. Persist Communication (status DRAFT)
-        Communication communication = Communication.builder()
-                .document(document)
-                .type(type)
-                .generatedContent(generatedContent)
-                .status(CommunicationStatus.DRAFT)
-                .correlationId(correlationId)
-                .build();
-        communication = communicationRepository.save(communication);
-
-        // 6. Update Document status to PENDING_APPROVAL
-        document.setStatus(DocumentStatus.PENDING_APPROVAL);
-        documentRepository.save(document);
-
-        // 7. Write ActivityLog for CONTENT_GENERATED
-        ActivityLog generatedLog = ActivityLog.builder()
-                .documentId(documentId)
-                .actionType(ActionType.CONTENT_GENERATED)
-                .details("Generated " + type + " communication (id: " + communication.getId() + ")")
-                .timestamp(Instant.now())
-                .build();
-        activityLogRepository.save(generatedLog);
-
-        // 8. Emit content.generated via Transactional Outbox
-        ContentGeneratedEvent eventPayload = ContentGeneratedEvent.builder()
-                .eventId(UUID.randomUUID())
-                .documentId(documentId)
-                .communicationId(communication.getId())
-                .correlationId(correlationId)
-                .type(type)
-                .generatedContent(communication.getGeneratedContent())
-                .status(communication.getStatus())
-                .generatedAt(Instant.now())
-                .build();
-
-        String currentTraceParent = stageScope != null ? stageScope.getTraceParent() : document.getTraceParent();
-
-        String payloadJson = objectMapper.writeValueAsString(eventPayload);
-        OutboxEvent outboxEvent = OutboxEvent.builder()
-                .aggregateType("COMMUNICATION")
-                .aggregateId(communication.getId().toString())
-                .eventType(KafkaTopics.CONTENT_GENERATED)
-                .payload(payloadJson)
-                .correlationId(correlationId)
-                .traceParent(currentTraceParent)
-                .published(false)
-                .build();
-        outboxEventRepository.save(outboxEvent);
-
-        log.info("Content generation completed for document [{}] communication [{}] (type: {}, correlationId: {})",
-                documentId, communication.getId(), type, correlationId);
-
-        return communication;
-    }
-
-    @Transactional(propagation = Propagation.REQUIRES_NEW)
-    public void markGenerationFailed(UUID documentId, CommunicationType type, String failureReason) {
-        if (documentId == null) {
-            return;
-        }
-        try {
-            documentRepository.findById(documentId).ifPresent(doc -> {
-                doc.setStatus(DocumentStatus.FAILED);
-                documentRepository.save(doc);
-
-                ActivityLog failureLog = ActivityLog.builder()
-                        .documentId(documentId)
-                        .actionType(ActionType.FAILED)
-                        .details("Content generation failed" + (type != null ? " for " + type : "") + ": " + failureReason)
-                        .timestamp(Instant.now())
-                        .build();
-                activityLogRepository.save(failureLog);
-            });
-
-            if (type != null) {
-                List<Communication> pendingComms = communicationRepository.findByDocumentIdAndType(documentId, type);
-                for (Communication comm : pendingComms) {
-                    if (comm.getStatus() == CommunicationStatus.DRAFT) {
-                        comm.setStatus(CommunicationStatus.FAILED);
-                        communicationRepository.save(comm);
-                    }
-                }
-            }
-        } catch (Exception ex) {
-            log.error("Failed to mark document as FAILED after generation error: {}", ex.getMessage(), ex);
-        }
+        return builder.toString().trim();
     }
 
     private String executePrompt(CommunicationType type, DocumentAnalysis analysis, String chunksContext,
                                  String tone, String platform) {
-        Map<String, Object> templateModel = new HashMap<>();
-        templateModel.put("category", analysis.getCategory() != null ? analysis.getCategory() : "GENERAL");
-        templateModel.put("context", analysis.getExtractedContext() != null ? analysis.getExtractedContext() : "");
-        templateModel.put("summary", analysis.getSummary() != null ? analysis.getSummary() : "");
-        templateModel.put("chunks", chunksContext);
-        templateModel.put("tone", tone);
-        templateModel.put("platform", platform);
+        Map<String, Object> model = new HashMap<>();
+        model.put("category", analysis.getCategory() != null ? analysis.getCategory() : "GENERAL");
+        model.put("context", analysis.getExtractedContext() != null ? analysis.getExtractedContext() : "");
+        model.put("summary", analysis.getSummary() != null ? analysis.getSummary() : "");
+        model.put("chunks", chunksContext);
+        model.put("tone", tone);
+        model.put("platform", platform);
 
-        PromptTemplate systemTemplate;
-        PromptTemplate userTemplate;
+        boolean email = type == CommunicationType.EMAIL;
+        String systemPrompt = new PromptTemplate(email ? EMAIL_SYSTEM_TEMPLATE : SOCIAL_SYSTEM_TEMPLATE).render(model);
+        String userPrompt = new PromptTemplate(email ? EMAIL_USER_TEMPLATE : SOCIAL_USER_TEMPLATE).render(model);
 
-        if (type == CommunicationType.EMAIL) {
-            systemTemplate = new PromptTemplate(EMAIL_SYSTEM_TEMPLATE);
-            userTemplate = new PromptTemplate(EMAIL_USER_TEMPLATE);
-        } else {
-            systemTemplate = new PromptTemplate(SOCIAL_SYSTEM_TEMPLATE);
-            userTemplate = new PromptTemplate(SOCIAL_USER_TEMPLATE);
-        }
-
-        String systemPromptText = systemTemplate.render(templateModel);
-        String userPromptText = userTemplate.render(templateModel);
-
-        com.docpilot.common.observability.DocPilotTracer tracer = tracerProvider.getIfAvailable();
-        String result;
-        if (tracer != null) {
-            try {
-                result = tracer.recordExternalCall("openai", "generate_content", () ->
-                        retryHelper.executeWithRetry(context ->
-                                chatClient.prompt()
-                                        .system(systemPromptText)
-                                        .user(userPromptText)
-                                        .call()
-                                        .content()
-                        )
-                );
-            } catch (Exception e) {
-                log.error("AI chat client call failed: {}", e.getMessage());
-                throw new RuntimeException("AI chat call failed: " + e.getMessage(), e);
-            }
-        } else {
-            result = retryHelper.executeWithRetry(context ->
-                    chatClient.prompt()
-                            .system(systemPromptText)
-                            .user(userPromptText)
-                            .call()
-                            .content()
-            );
-        }
+        // Synchronous request path with no outer retry, so retry here (F-09)
+        String result = retryHelper.execute("openai.generate_content", () -> traced(() ->
+                chatClient.prompt().system(systemPrompt).user(userPrompt).call().content()));
 
         if (result == null || result.isBlank()) {
             throw new IllegalStateException("ChatClient returned empty generated content");
         }
-
         return result.trim();
     }
 
-    private void markGenerationFailed(Document document, CommunicationType type, String failureReason) {
+    private String traced(java.util.function.Supplier<String> call) {
+        DocPilotTracer tracer = tracerProvider.getIfAvailable();
+        if (tracer == null) {
+            return call.get();
+        }
         try {
-            document.setStatus(DocumentStatus.FAILED);
-            documentRepository.save(document);
-
-            ActivityLog failureLog = ActivityLog.builder()
-                    .documentId(document.getId())
-                    .actionType(ActionType.FAILED)
-                    .details("Content generation failed for " + type + ": " + failureReason)
-                    .timestamp(Instant.now())
-                    .build();
-            activityLogRepository.save(failureLog);
-
-            // Also check if any draft communication exists and mark it failed
-            List<Communication> pendingComms = communicationRepository.findByDocumentIdAndType(document.getId(), type);
-            for (Communication comm : pendingComms) {
-                if (comm.getStatus() == CommunicationStatus.DRAFT) {
-                    comm.setStatus(CommunicationStatus.FAILED);
-                    communicationRepository.save(comm);
-                }
-            }
-        } catch (Exception ex) {
-            log.error("Failed to mark document as FAILED after generation error: {}", ex.getMessage(), ex);
+            return tracer.recordExternalCall("openai", "generate_content", call::get);
+        } catch (RuntimeException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
         }
     }
 }

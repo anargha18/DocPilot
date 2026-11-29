@@ -20,6 +20,7 @@ import org.apache.kafka.common.header.internals.RecordHeader;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import com.docpilot.common.testsupport.S3TestContainer;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.context.annotation.Import;
@@ -42,15 +43,12 @@ import static org.awaitility.Awaitility.await;
         "spring.ai.vectorstore.type=pgvector",
         "spring.ai.vectorstore.pgvector.initialize-schema=false",
         "spring.ai.vectorstore.pgvector.schema-validation=false",
-        // No MinIO container yet (public MinIO images were discontinued; replacement pending owner decision).
-        // An unreachable endpoint makes MinioStorageService use its in-memory fallback deterministically.
-        "docpilot.storage.endpoint=http://localhost:1",
         "docpilot.ai.mock=true",
         "docpilot.dummy-consumer.enabled=false",
         "docpilot.analysis-consumer.enabled=true",
         "docpilot.outbox.relay.enabled=false"
 })
-@Import(WorkerTestcontainers.class)
+@Import({WorkerTestcontainers.class, S3TestContainer.class})
 class DocumentAnalysisLivePipelineIntegrationTest {
 
     @Autowired

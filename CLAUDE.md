@@ -10,7 +10,11 @@
 - Compile: `./gradlew compileJava compileTestJava`
 - Tests (only Docker needed, Testcontainers): `./gradlew test --continue`
 - Infra only: `make up-infra`; full stack: `make up-build`
+- End-to-end check: `docker compose up -d --build --wait && scripts/smoke-test.sh`
+- Long unattended test runs on macOS: prefix with `caffeinate -i` (idle sleep stalls Testcontainers runs)
 
 ## Conventions
 - Never edit applied Flyway migrations; add `V<n>__*.sql`.
 - No test hooks or failure injection in production code; inject failures from tests (spies/stubs).
+- Events only through `OutboxWriter` inside a transaction. Never call a `@Transactional` method on `this`; use `TransactionTemplate` or another bean.
+- No in-process retries inside Kafka consumers (the Kafka error handler retries); see docs/06-reliability.

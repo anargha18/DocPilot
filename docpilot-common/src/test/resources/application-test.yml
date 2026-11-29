@@ -21,7 +21,16 @@ spring:
 docpilot:
   ai:
     mock: true
+  storage:
+    # Unreachable on purpose; tests that need storage import S3TestContainer (overrides the endpoint)
+    endpoint: http://127.0.0.1:1
+    access-key: test
+    secret-key: test
   kafka:
     lag-monitor:
+      enabled: false
+  outbox:
+    relay:
+      # No background relay in tests: it would compete with the relays the tests drive explicitly
       enabled: false
 

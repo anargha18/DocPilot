@@ -1,5 +1,6 @@
 plugins {
     id 'java-library'
+    id 'java-test-fixtures'
 }
 
 dependencies {
@@ -11,10 +12,11 @@ dependencies {
     api 'org.postgresql:postgresql'
 
     api 'org.springframework.boot:spring-boot-starter-kafka'
-    // Not managed by Spring Boot 4; to be replaced by Spring Framework 7 core retry in Phase 2 (F-09)
-    api 'org.springframework.retry:spring-retry:2.0.13'
     api 'org.springframework.boot:spring-boot-starter-aspectj'
-    api 'io.minio:minio:9.0.4'
+    // S3 API client: works with AWS S3 and any S3-compatible server (RustFS locally). ADR-0006.
+    api('software.amazon.awssdk:s3') {
+        exclude group: 'software.amazon.awssdk', module: 'netty-nio-client' // async client not used
+    }
 
     api 'org.springframework.ai:spring-ai-starter-model-openai'
     api 'org.springframework.ai:spring-ai-starter-vector-store-pgvector'
@@ -30,4 +32,9 @@ dependencies {
     testImplementation 'org.testcontainers:testcontainers-junit-jupiter'
     testImplementation 'org.testcontainers:testcontainers-postgresql'
     testImplementation 'org.testcontainers:testcontainers-kafka'
+
+    // Shared test support (S3 container) used by api and worker tests
+    testFixturesApi 'org.springframework.boot:spring-boot-starter-test'
+    testFixturesApi 'org.springframework.boot:spring-boot-testcontainers'
+    testFixturesApi 'org.testcontainers:testcontainers-junit-jupiter'
 }

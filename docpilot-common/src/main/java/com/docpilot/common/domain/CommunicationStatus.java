@@ -5,6 +5,8 @@ public enum CommunicationStatus {
     EDITED,
     APPROVED,
     REJECTED,
+    /** External send in progress (guards against duplicate sends). */
+    SENDING,
     SENT,
     FAILED
 }

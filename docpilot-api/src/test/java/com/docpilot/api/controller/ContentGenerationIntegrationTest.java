@@ -93,7 +93,7 @@ class ContentGenerationIntegrationTest {
                 Operational guidelines mandate strict protocol verification prior to external delivery.
                 """.formatted(specificFact);
 
-        documentEmbeddingService.chunkAndEmbed(document.getId(), document.getFilename(), documentContent);
+        documentEmbeddingService.replaceChunks(document.getId(), document.getFilename(), documentContent);
 
         DocumentAnalysis analysis = DocumentAnalysis.builder()
                 .document(document)
@@ -206,7 +206,7 @@ class ContentGenerationIntegrationTest {
     }
 
     @Test
-    @DisplayName("DOD 2: Generation failure when document is unanalyzed is caught and reflected in Document status, not swallowed")
+    @DisplayName("F-10: Generating for a not-yet-analyzed document is rejected with 409 and does not change the document")
     void shouldCatchAndReflectFailureWhenDocumentNotAnalyzed() throws Exception {
         Document unanalyzedDoc = Document.builder()
                 .filename("raw-pending-doc.pdf")
@@ -228,21 +228,18 @@ class ContentGenerationIntegrationTest {
         mockMvc.perform(post("/api/documents/" + unanalyzedDoc.getId() + "/communications")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(requestJson))
-                .andExpect(status().is4xxClientError())
+                .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.error").exists())
                 .andExpect(jsonPath("$.message").isNotEmpty());
 
-        // Verify Document status is updated to FAILED
-        Document failedDoc = documentRepository.findById(unanalyzedDoc.getId()).orElseThrow();
-        assertThat(failedDoc.getStatus()).isEqualTo(DocumentStatus.FAILED);
-
-        // Verify ActivityLog reflects the failure
-        List<ActivityLog> logs = activityLogRepository.findByDocumentIdOrderByTimestampAsc(unanalyzedDoc.getId());
-        assertThat(logs).anyMatch(l -> ActionType.FAILED.name().equals(l.getActionType()));
+        // The document keeps its status: analysis can still finish normally (previously it was wrongly marked FAILED)
+        Document unchanged = documentRepository.findById(unanalyzedDoc.getId()).orElseThrow();
+        assertThat(unchanged.getStatus()).isEqualTo(DocumentStatus.UPLOADED);
+        assertThat(communicationRepository.findByDocumentId(unanalyzedDoc.getId())).isEmpty();
     }
 
     @Test
-    @DisplayName("DOD 2: AI model generation failure is caught, reflected in Document status, and not swallowed")
+    @DisplayName("F-10: An AI failure returns 502, is logged as FAILED, and leaves the document usable for a retry")
     void shouldCatchAndReflectFailureWhenAiModelFails() throws Exception {
         String specificFact = "Failure test fact payload.";
         Document doc = createAndAnalyzeDocument(specificFact);
@@ -256,17 +253,18 @@ class ContentGenerationIntegrationTest {
                 }
                 """;
 
-        // Must return 5xx server error, indicating failure was caught and reported
+        // 502: the upstream AI provider failed; the message does not leak provider internals
         mockMvc.perform(post("/api/documents/" + doc.getId() + "/communications")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(requestJson))
-                .andExpect(status().isInternalServerError())
-                .andExpect(jsonPath("$.error").value("Internal Server Error"))
-                .andExpect(jsonPath("$.message").value(containsString("Simulated AI generation failure")));
+                .andExpect(status().isBadGateway())
+                .andExpect(jsonPath("$.error").value("AI Provider Error"))
+                .andExpect(jsonPath("$.message").value(containsString("try again")));
 
-        // Verify Document status reflects FAILED
-        Document failedDoc = documentRepository.findById(doc.getId()).orElseThrow();
-        assertThat(failedDoc.getStatus()).isEqualTo(DocumentStatus.FAILED);
+        // The document is unchanged and no draft was created
+        Document unchanged = documentRepository.findById(doc.getId()).orElseThrow();
+        assertThat(unchanged.getStatus()).isEqualTo(DocumentStatus.ANALYZED);
+        assertThat(communicationRepository.findByDocumentId(doc.getId())).isEmpty();
 
         // Verify ActivityLog has FAILED entry
         List<ActivityLog> logs = activityLogRepository.findByDocumentIdOrderByTimestampAsc(doc.getId());

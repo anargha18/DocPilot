@@ -7,15 +7,12 @@ import com.docpilot.common.domain.CommunicationStatus;
 import com.docpilot.common.domain.CommunicationType;
 import com.docpilot.common.domain.Document;
 import com.docpilot.common.domain.DocumentStatus;
-import com.docpilot.common.domain.OutboxEvent;
 import com.docpilot.common.event.ContentApprovedEvent;
 import com.docpilot.common.event.KafkaTopics;
 import com.docpilot.common.repository.ActivityLogRepository;
 import com.docpilot.common.repository.CommunicationRepository;
 import com.docpilot.common.repository.DocumentRepository;
-import com.docpilot.common.repository.OutboxEventRepository;
-import tools.jackson.core.JacksonException;
-import tools.jackson.databind.ObjectMapper;
+import com.docpilot.common.outbox.OutboxWriter;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -32,8 +29,7 @@ public class CommunicationReviewService {
     private final CommunicationRepository communicationRepository;
     private final DocumentRepository documentRepository;
     private final ActivityLogRepository activityLogRepository;
-    private final OutboxEventRepository outboxEventRepository;
-    private final ObjectMapper objectMapper;
+    private final OutboxWriter outboxWriter;
     private final org.springframework.beans.factory.ObjectProvider<com.docpilot.common.observability.DocPilotTracer> tracerProvider;
 
     @Transactional
@@ -136,37 +132,23 @@ public class CommunicationReviewService {
                     .build();
             activityLogRepository.save(approveLog);
 
-            // 4. Emit content.approved via Transactional Outbox
-            ContentApprovedEvent eventPayload = ContentApprovedEvent.builder()
-                    .eventId(UUID.randomUUID())
-                    .documentId(document.getId())
-                    .communicationId(comm.getId())
-                    .correlationId(correlationId)
-                    .type(comm.getType())
-                    .approvedContent(comm.getEffectiveContent())
-                    .status(CommunicationStatus.APPROVED)
-                    .approvedAt(Instant.now())
-                    .build();
-
-            String payloadJson;
-            try {
-                payloadJson = objectMapper.writeValueAsString(eventPayload);
-            } catch (JacksonException e) {
-                throw new RuntimeException("Failed to serialize content.approved event payload", e);
-            }
-
-            String currentTraceParent = stageScope != null ? stageScope.getTraceParent() : (document != null ? document.getTraceParent() : null);
-
-            OutboxEvent outboxEvent = OutboxEvent.builder()
-                    .aggregateType("COMMUNICATION")
-                    .aggregateId(comm.getId().toString())
-                    .eventType(KafkaTopics.CONTENT_APPROVED)
-                    .payload(payloadJson)
-                    .correlationId(correlationId)
-                    .traceParent(currentTraceParent)
-                    .published(false)
-                    .build();
-            outboxEventRepository.save(outboxEvent);
+            // 4. Emit content.approved via the transactional outbox (event id = outbox id, F-12)
+            String currentTraceParent = stageScope != null ? stageScope.getTraceParent() : document.getTraceParent();
+            UUID documentId = document.getId();
+            CommunicationType type = comm.getType();
+            String approvedContent = comm.getEffectiveContent();
+            outboxWriter.append("COMMUNICATION", communicationId.toString(), KafkaTopics.CONTENT_APPROVED,
+                    eventId -> ContentApprovedEvent.builder()
+                            .eventId(eventId)
+                            .documentId(documentId)
+                            .communicationId(communicationId)
+                            .correlationId(correlationId)
+                            .type(type)
+                            .approvedContent(approvedContent)
+                            .status(CommunicationStatus.APPROVED)
+                            .approvedAt(Instant.now())
+                            .build(),
+                    correlationId, currentTraceParent);
 
             log.info("Communication [{}] approved and content.approved outbox event persisted (correlationId: {})",
                     comm.getId(), correlationId);
@@ -207,10 +189,13 @@ public class CommunicationReviewService {
         comm.setStatus(CommunicationStatus.REJECTED);
         comm = communicationRepository.save(comm);
 
-        // 2. Reset Document to ANALYZED so user can try the other communication type
+        // 2. Let the user try again: a document waiting for approval goes back to ANALYZED.
+        //    A document that already has an approved/sent communication keeps its status (F-10).
         Document document = comm.getDocument();
-        document.setStatus(DocumentStatus.ANALYZED);
-        documentRepository.save(document);
+        if (document.getStatus() == DocumentStatus.PENDING_APPROVAL) {
+            document.setStatus(DocumentStatus.ANALYZED);
+            documentRepository.save(document);
+        }
 
         // 3. Write ActivityLog for CONTENT_REJECTED
         ActivityLog rejectLog = ActivityLog.builder()
@@ -222,7 +207,7 @@ public class CommunicationReviewService {
         activityLogRepository.save(rejectLog);
 
         // 4. Pipeline stops for this communication — NO outbox event emitted
-        log.info("Communication [{}] rejected; document [{}] reset to ANALYZED", comm.getId(), document.getId());
+        log.info("Communication [{}] rejected (document [{}] now {})", comm.getId(), document.getId(), document.getStatus());
         return comm;
     }
 }

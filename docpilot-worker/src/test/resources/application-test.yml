@@ -29,6 +29,11 @@ spring:
 docpilot:
   ai:
     mock: true
+  storage:
+    # Unreachable on purpose; tests that need storage import S3TestContainer (overrides the endpoint)
+    endpoint: http://127.0.0.1:1
+    access-key: test
+    secret-key: test
   kafka:
     retry:
       max-attempts: 3

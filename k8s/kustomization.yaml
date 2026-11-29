@@ -8,7 +8,7 @@ resources:
   - 03-postgres.yaml
   - 04-kafka.yaml
   - 05-redis.yaml
-  - 06-minio.yaml
+  - 06-object-storage.yaml
   - 07-observability.yaml
   - 08-docpilot-api.yaml
   - 09-docpilot-worker.yaml

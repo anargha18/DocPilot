@@ -80,7 +80,7 @@ public class DeliveryResilienceConfig {
     @Bean
     public TimeLimiter emailTimeLimiter(
             TimeLimiterRegistry registry,
-            @Value("${resilience4j.timelimiter.instances.emailDelivery.timeout-duration:3s}") Duration timeout
+            @Value("${resilience4j.timelimiter.instances.emailDelivery.timeout-duration:5s}") Duration timeout
     ) {
         if (registry.find(EMAIL_CIRCUIT_BREAKER).isEmpty()) {
             TimeLimiterConfig config = TimeLimiterConfig.custom()
@@ -95,7 +95,7 @@ public class DeliveryResilienceConfig {
     @Bean
     public TimeLimiter socialTimeLimiter(
             TimeLimiterRegistry registry,
-            @Value("${resilience4j.timelimiter.instances.socialDelivery.timeout-duration:3s}") Duration timeout
+            @Value("${resilience4j.timelimiter.instances.socialDelivery.timeout-duration:5s}") Duration timeout
     ) {
         if (registry.find(SOCIAL_CIRCUIT_BREAKER).isEmpty()) {
             TimeLimiterConfig config = TimeLimiterConfig.custom()

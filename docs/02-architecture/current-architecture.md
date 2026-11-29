@@ -1,18 +1,18 @@
 # Current Architecture (as-is)
 
-_Describes the code as of Phase 0 (2026-11-29). The target architecture is in [ADR-0001](../adr/0001-modular-monolith-plus-worker.md); known defects reference the [architecture review](../review/2026-11-22-architecture-review.md)._
+_Describes the code as of Phase 2 (2026-11-29). The target architecture is in [ADR-0001](../adr/0001-modular-monolith-plus-worker.md); known defects reference the [architecture review](../review/2026-11-22-architecture-review.md)._
 
 ## Containers
 
 ```mermaid
 flowchart LR
     client[REST client / Swagger UI] -->|REST + JWT| api[docpilot-api :8080]
-    api -->|upload file| minio[(MinIO :9000)]
+    api -->|S3 API upload| s3[(S3-compatible storage: RustFS :9000)]
     api -->|JPA + outbox rows| pg[(PostgreSQL 18 + pgvector :5432)]
     api -->|rate-limit keys, unused| redis[(Redis :6379)]
-    api -->|OutboxRelay polls every 1s| kafka{{Kafka KRaft :9092}}
+    api & worker -->|OutboxRelay, SKIP LOCKED| kafka{{Kafka KRaft :9092}}
     kafka -->|document.uploaded / content.approved| worker[docpilot-worker :8081]
-    worker --> minio
+    worker --> s3
     worker --> pg
     worker -->|SMTP| smtp[Email provider]
     worker -->|stub| x[X API]
@@ -26,11 +26,11 @@ flowchart LR
 
 | Module | Type | Contents |
 |---|---|---|
-| `docpilot-common` | `java-library` | JPA entities + repositories, Flyway migrations, event classes, Kafka config (topics, error handler, DLQ), `OutboxRelay`, `IdempotentConsumerService`, `RetryHelper`, MinIO storage, Spring AI config + mock models, `DocumentEmbeddingService`, **business services** `ContentGenerationService`, `CommunicationReviewService`, `CommunicationExecutionService`, `DlqManagementService`, observability (`DocPilotTracer`, metrics, correlation context, Kafka lag monitor) |
-| `docpilot-api` | Spring Boot app | REST controllers, JWT security (in-memory users), `DocumentService` (upload), Redis rate limiter (unused), OpenAPI config, correlation-id filter, `@EnableScheduling` (runs the outbox relay) |
-| `docpilot-worker` | Spring Boot app | Kafka consumers (analysis, email, social), Tika text extraction, AI analysis, email (SMTP) and X delivery with Resilience4j circuit breaker + time limiter |
+| `docpilot-common` | `java-library` | JPA entities + repositories, Flyway migrations, event classes, Kafka config (topics, error handler, DLQ), `OutboxRelay` (+ retention cleanup), `IdempotentConsumerService`, `RetryHelper` (Spring Framework 7 core retry), Spring AI config + mock models, `DocumentEmbeddingService`, `OutboxWriter`, S3 storage (AWS SDK v2), **business services** `ContentGenerationService`, `CommunicationReviewService`, `CommunicationExecutionService`, `DlqManagementService`, observability (`DocPilotTracer`, metrics, correlation context, Kafka lag monitor) |
+| `docpilot-api` | Spring Boot app | REST controllers, JWT security (in-memory users), `DocumentService` (upload), Redis rate limiter (unused), OpenAPI config, correlation-id filter |
+| `docpilot-worker` | Spring Boot app | Kafka consumers (analysis, email, social), Tika text extraction, AI analysis, `DeliveryStateService` (SENDING/SENT/FAILED state machine), email (SMTP) and X delivery with Resilience4j circuit breaker + time limiter |
 
-Both apps use `scanBasePackages = "com.docpilot"`, so every bean in `docpilot-common` is created in both processes. Both run Flyway against the same database.
+Both apps use `scanBasePackages = "com.docpilot"`, so every bean in `docpilot-common` is created in both processes (including the outbox relay and scheduling). Both run Flyway against the same database (F-14).
 
 ## Main flows
 
@@ -39,28 +39,27 @@ Both apps use `scanBasePackages = "com.docpilot"`, so every bean in `docpilot-co
 sequenceDiagram
     actor U as User
     participant A as docpilot-api
-    participant S as MinIO
+    participant S as Object storage (S3)
     participant D as PostgreSQL
     participant K as Kafka
     participant W as docpilot-worker
     participant L as LLM / embeddings
     U->>A: POST /api/documents (multipart)
-    A->>S: putObject
+    A->>S: PutObject (outside any DB transaction; 503 if storage is down)
     A->>D: TX: insert document(UPLOADED), activity_log, outbox(document.uploaded)
     A-->>U: 201 DocumentResponse
-    loop every 1 s
-        A->>D: select unpublished outbox rows
+    loop every 1 s (API and worker)
+        A->>D: lock unpublished outbox rows (SKIP LOCKED)
         A->>K: publish document.uploaded (key = documentId)
         A->>D: mark published
     end
     K->>W: document.uploaded
-    W->>D: status ANALYZING
-    W->>S: download
+    W->>D: TX: status ANALYZING
+    W->>S: download (no TX)
     W->>W: Tika extract text
-    W->>L: embed chunks → vector_store
+    W->>L: replace chunks in vector_store (delete + embed)
     W->>L: analyze (structured output)
-    W->>D: TX: document_analyses, status ANALYZED, activity_log, outbox(document.analyzed)
-    W->>D: processed_events(eventId, consumer)
+    W->>D: TX: claim processed_events, document_analyses, status ANALYZED, activity_log, outbox(document.analyzed)
 ```
 
 ### 2. Generate, edit, approve, deliver
@@ -74,25 +73,26 @@ sequenceDiagram
     participant W as docpilot-worker
     U->>A: POST /api/documents/{id}/communications {type}
     A->>D: similarity search (same document)
-    A->>L: generate draft (synchronous, F-05)
-    A->>D: communication(DRAFT), doc PENDING_APPROVAL, outbox(content.generated)
+    A->>L: generate draft (synchronous with retries, no DB TX; F-05 → Phase 4)
+    A->>D: TX: communication(DRAFT), doc PENDING_APPROVAL if ANALYZED, outbox(content.generated)
     A-->>U: 201 draft
     U->>A: PATCH /api/communications/{id} (one edit allowed)
     U->>A: POST /api/communications/{id}/approve
     A->>D: TX: communication APPROVED, doc APPROVED, outbox(content.approved)
     A->>K: relay publishes content.approved
     K->>W: email group and social group both receive it
-    W->>W: matching consumer sends via SMTP / X (circuit breaker + timeout)
-    W->>D: communication SENT or FAILED, activity_log, outbox(communication.sent/failed)
+    W->>D: TX: claim APPROVED/FAILED → SENDING (optimistic lock)
+    W->>W: send via SMTP / X (circuit breaker + timeout, no DB TX)
+    W->>D: TX: SENT (+ document SENT) or FAILED, activity_log, outbox(communication.sent/failed)
 ```
 
 ## Lifecycle states (as-is)
 
-- **Document:** `UPLOADED → ANALYZING → ANALYZED → GENERATING → PENDING_APPROVAL → APPROVED`; any step can go to `FAILED`. `SENT` exists but is never set (F-10).
-- **Communication:** `DRAFT → EDITED → APPROVED → SENT | FAILED`; `DRAFT/EDITED → REJECTED` (resets document to `ANALYZED`).
+- **Document:** `UPLOADED → ANALYZING → ANALYZED → PENDING_APPROVAL → APPROVED → SENT`; analysis failure → `FAILED`. Generation failures no longer change the document; an approved/sent document is never pulled back. (Full separation of document and communication lifecycles: Phase 3.)
+- **Communication:** `DRAFT → EDITED → APPROVED → SENDING → SENT | FAILED`, `FAILED → SENDING` on retry; `DRAFT/EDITED → REJECTED` (document returns to `ANALYZED` only if it was `PENDING_APPROVAL`).
 
 ## Cross-cutting
 - **Security:** stateless JWT (HS256), roles `USER`, `ADMIN`; `/api/admin/**` requires `ADMIN`.
-- **Reliability:** transactional outbox, `processed_events` idempotency, Kafka retry + DLQ, `@Version` optimistic locking, Resilience4j on delivery.
+- **Reliability:** see [06-reliability](../06-reliability/README.md): transactional outbox with SKIP LOCKED relay, in-transaction idempotency claims, delivery state machine, single retry layer + DLQ.
 - **Observability:** Logstash JSON logs with `correlationId`/`traceId`, Micrometer + Prometheus, OpenTelemetry → Jaeger, Kafka consumer-lag gauges.
 - **AI:** Spring AI `ChatClient`; `MockChatModel` / `MockEmbeddingModel` replace OpenAI when `docpilot.ai.mock=true` (the default).

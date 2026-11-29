@@ -7,9 +7,9 @@
 
 | | |
 |---|---|
-| **Last completed phase** | Phase 1 — Platform upgrade to Java 25 / Spring Boot 4.2 (2026-11-29) |
-| **Next phase** | Phase 2 — Critical correctness fixes. **Waiting for owner approval.** |
-| **Open owner decision** | Replacement for MinIO (public MinIO images discontinued, finding F-28) — see Phase 1 log |
+| **Last completed phase** | Phase 2 — Critical correctness fixes + S3 storage (2026-11-29) |
+| **Next phase** | Phase 3 — Domain + database redesign. **Waiting for owner approval.** |
+| **Open owner decision** | None |
 | **Branch** | `redesign` (one commit per phase; `main` untouched) |
 | **Findings list** | [review/2026-11-22-architecture-review.md](review/2026-11-22-architecture-review.md) (IDs `F-xx`, referenced below) |
 
@@ -22,6 +22,7 @@
 | Authentication | Own `users` table + JWT | [ADR-0003](adr/0003-auth-own-users-table-jwt.md) |
 | LLM provider | Stay on OpenAI (through Spring AI) | [ADR-0004](adr/0004-llm-provider-openai.md) |
 | Spring Boot 4 | Upgrade **early** (Phase 1, before the redesign) | [ADR-0005](adr/0005-upgrade-spring-boot-4-early.md) |
+| Object storage (F-28) | AWS SDK v2 S3 client; RustFS locally (option 1) | [ADR-0006](adr/0006-object-storage-s3-api.md) |
 
 ## Phase plan
 
@@ -29,8 +30,8 @@
 |---|---|---|
 | 0 | Cleanup, remove test hooks from production code, `docs/` skeleton with as-is docs | ✅ Done 2026-11-29 |
 | 1 | Platform upgrade: Java 25 LTS, Spring Boot 4.2, Spring AI 2.1, Jackson 3, Gradle 9.9, Kafka 4.4 / Postgres 18 images, pinned image tags; hermetic tests (F-27) | ✅ Done 2026-11-29 |
-| 2 | Critical correctness fixes F-01 … F-12 (transactions, outbox, idempotency, status bugs, storage fallback, retries), each with a regression test; move `RetryHelper` to Spring Framework 7 core retry | ⏳ Next (needs approval) |
-| 3 | Domain + database redesign (separate document/communication state machines, rich domain model, new tables, migrations V7+) | Pending |
+| 2 | Critical correctness fixes F-01, F-02, F-04, F-06–F-10, F-12; S3 storage (F-28); Spring Framework 7 retry; end-to-end smoke test | ✅ Done 2026-11-29 |
+| 3 | Domain + database redesign (separate document/communication state machines, rich domain model, new tables, migrations V8+); move remaining H2 tests to Postgres (F-26) | ⏳ Next (needs approval) |
 | 4 | Async content generation + Server-Sent Events, module restructure (`apps/`, `libs/`), replace hand-written tracing with Micrometer Observation | Pending |
 | 5 | Security: `users` table, JWT access + refresh, ownership checks, rate limiting wired in, upload validation, CORS, secrets out of git | Pending |
 | 6 | Frontend: React + Vite app in `web/` | Pending |
@@ -134,10 +135,57 @@ Until decided, `DocumentAnalysisLivePipelineIntegrationTest` uses the in-memory 
 - Disabled Boot 4's default OTLP **metrics** push (`management.otlp.metrics.export.enabled: false`); Prometheus scraping stays the metrics path. Verified: no more "Failed to export metrics" errors.
 - Not yet verified: running the full Compose stack end to end on the new images (blocked on F-28 for fresh machines; do it at the start of Phase 2).
 
+### 2026-11-29 — Phase 2: critical correctness fixes
+Commit on branch `redesign` (after Phase 1 `7984e96`). Design write-up: [06-reliability/README.md](06-reliability/README.md).
+
+**Storage: F-04, F-28 (owner chose option 1, [ADR-0006](adr/0006-object-storage-s3-api.md))**
+- `MinioStorageService` replaced by `S3StorageService` (AWS SDK v2 2.59.11, sync client, Netty excluded). No in-memory fallback: upload failure → HTTP 503, download failure → Kafka retry/DLQ.
+- `StorageProperties` (`docpilot.storage.*`), `StorageConfiguration` (path-style, checksums `WHEN_REQUIRED`), `StorageHealthIndicator` (`storage` component).
+- Storage keys sanitise client file names (no path segments).
+- Compose / k8s: `rustfs/rustfs:1.0.7` service `object-storage` (ports 9000/9001), no init job (app creates the bucket). Local credentials `docpilot` / `docpilot_storage_secret`.
+- Shipped config defaults to the local endpoint; AWS is only used when the endpoint is explicitly set to empty. Test profiles point at an unreachable endpoint.
+
+**Transactions: F-01, F-06, F-10**
+- `ContentGenerationService`: validate → RAG + LLM outside any transaction → persist in one `TransactionTemplate`. Invalid state → 409 with no status change. AI failure → `AiGenerationException` (HTTP 502), FAILED audit entry, document unchanged. Only `ANALYZED/FAILED` documents move to `PENDING_APPROVAL`; approved/sent documents are never pulled back.
+- `CommunicationReviewService.reject`: document returns to `ANALYZED` only from `PENDING_APPROVAL`.
+- `DocumentService.uploadDocument`: S3 upload before the transaction; document + audit + outbox in one transaction.
+- `DocumentAnalysisService.analyze`: short tx (ANALYZING) → download/extract/embed/LLM with no tx → one tx (claim + analysis + ANALYZED + audit + outbox).
+- `DocumentEmbeddingService.replaceChunks`: delete the document's chunks, then add (idempotent per document).
+
+**Outbox: F-02, F-08, F-12**
+- `OutboxWriter` (`Propagation.MANDATORY`) is the only way to append events; event id = outbox row id = payload `eventId` = `X-Event-Id`.
+- `OutboxRelay`: `FOR NO KEY UPDATE SKIP LOCKED` claim, async batch send awaited once, per-aggregate ordering, attempts/last_error, retention purge (`docpilot.outbox.retention`, default 7 days), `X-Schema-Version: 1` header. Runs in API and worker (`SchedulingConfig` in common).
+- Migration **V7**: `published_at`, `attempts`, `last_error`; partial indexes; `SENDING` communication status.
+
+**Idempotency + delivery: F-07, F-09**
+- `IdempotentConsumerService.claim` (MANDATORY tx) throws `DuplicateEventException`; `executeIfNew` runs claim + action in one transaction.
+- New `DeliveryStateService`: `APPROVED|FAILED → SENDING → SENT|FAILED` with optimistic locking; SENDING after a crash is never auto-resent. `markSent` also sets the document `SENT` (F-10).
+- New `ProtectedCallExecutor`: circuit breaker + time limiter around a `Future` (timeouts really cancel). `EmailService` / `SocialMediaService` are thin; direct Kafka sends removed.
+- Retries: one layer per call. `RetryHelper` now uses Spring Framework 7 `org.springframework.core.retry` (spring-retry dependency removed) and is used only for the synchronous AI call in the API. SMTP/X/embedding/analysis calls no longer retry internally; time limiter default 5 s (> SMTP 3 s timeouts).
+
+**Bug found by the end-to-end test (fixed):** `OutboxRelay.scheduledRelay()` called `this.publishPendingEvents()`, bypassing `@Transactional` (the same self-invocation trap as F-01), so the SKIP LOCKED query failed with "No active transaction" and nothing was published. The relay now opens its transactions with `TransactionTemplate`; regression test `scheduledRelayRunsWithoutCallerTransaction`.
+
+**Hardening found by the final test run (fixed):** with Kafka unreachable, each `send()` blocked for `max.block.ms` (default 60 s) per row while the relay held the row locks. Producer `max.block.ms` is now 5 s, and the relay stops sending the rest of a batch after the first synchronous send failure (those rows stay pending without counting an attempt). The common test profile now disables the background relay (it competed with the relays the tests drive). Regression test `stopsBatchWhenKafkaUnavailable`.
+
+**Tests added / rewritten**
+- New: `OutboxRelaySkipLockedIntegrationTest` (two concurrent relays on real Postgres publish each event exactly once; SQL verified to contain `skip locked`; scheduled-path regression), `S3StorageServiceIntegrationTest` (RustFS), `S3StorageServiceUnavailableTest`, `DeliveryStateServiceTest`, F-10 cases in `ContentGenerationServiceTest` / `CommunicationReviewServiceTest`, F-04 case in `DocumentServiceTest`.
+- Rewritten for the new design: `OutboxRelayTest`, `RetryHelperTest`, `EmailServiceTest`, `SocialMediaServiceTest`, `ExternalCallRetryPolicyIntegrationTest` (now asserts single-attempt clients).
+- Updated to the corrected behaviour: `ContentGenerationIntegrationTest` (409 / 502, document unchanged).
+- Shared test fixtures in `docpilot-common/src/testFixtures`: `S3TestContainer` (RustFS + `DynamicPropertyRegistrar`), `NoOpTransactionManager`.
+
+**New script:** `scripts/smoke-test.sh`: end-to-end walkthrough against a running stack (needs only curl + python3).
+
+#### Test results (Phase 2)
+- Full suite: see "Final run" below (run with `caffeinate -i`).
+- An earlier 19-minute run was caused by macOS idle sleep during the run (confirmed in `pmset -g log`), not by the code. Use `caffeinate -i ./gradlew test` for long unattended runs.
+- **Final run:** **139 / 139 passing** (common 53, api 41, worker 45), `BUILD SUCCESSFUL in 4m 30s`.
+- **End-to-end on the real Compose stack** (re-run after the final relay change; same result) (`docker compose up -d --build`, all containers healthy): `scripts/smoke-test.sh` → **10 passed, 0 failed**. Social post SENT; email FAILED after 3 Kafka attempts and landed in `content.approved.dlq` (expected until Compose gets an SMTP sink, F-20). Every outbox event published exactly once with relays running in both API and worker.
+
 ## Notes for the next session
 - Local default JDK is 17; Gradle auto-provisions JDK 25 through the foojay toolchain resolver. The Gradle daemon itself still runs on JDK 17 (fine for Gradle 9.9).
 - API and worker tests use **H2** while production uses Postgres (finding F-26). Planned move to Testcontainers Postgres in Phase 2/3.
-- Tests are hermetic since Phase 1 (only Docker is needed). The MinIO Testcontainers test still needs the locally cached `minio/minio:latest` image until F-28 is decided.
-- Phase 2 should replace `RetryHelper`'s spring-retry usage with Spring Framework 7 `org.springframework.core.retry` (spring-retry is no longer managed by Boot 4).
+- Tests are hermetic (only Docker is needed). Long unattended runs: `caffeinate -i ./gradlew test --continue`.
+- End-to-end check: `docker compose up -d --build --wait && scripts/smoke-test.sh`.
+- Phase 3 candidates noted during Phase 2: API test contexts spend time trying to reach Kafka at startup (consider `spring.kafka.admin.auto-create=false` in test profiles); `CommunicationExecutionService` is only used by tests; document status still mixes document and communication lifecycles (by design until Phase 3).
 - The root `build.gradle` change removing `id 'java'` from the root `plugins {}` block was already in the working tree before Phase 0 (owner's change) and was kept.
 - `gradle.properties` is untracked (owner's file); left untouched.
