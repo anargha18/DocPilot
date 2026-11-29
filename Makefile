@@ -47,8 +47,8 @@ build:
 	./gradlew build
 
 build-images:
-	docker build -t docpilot-api:latest -f Dockerfile.api .
-	docker build -t docpilot-worker:latest -f Dockerfile.worker .
+	docker build -t docpilot-api:latest --build-arg APP_MODULE=docpilot-api .
+	docker build -t docpilot-worker:latest --build-arg APP_MODULE=docpilot-worker .
 
 test:
 	./gradlew test

@@ -8,6 +8,9 @@
 [![Swagger](https://img.shields.io/badge/OpenAPI%203.0-Swagger%20UI-green.svg)](http://localhost:8080/swagger-ui.html)
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 
+> **Project status:** DocPilot is being redesigned in phases. Some features below are planned or stubbed rather than finished.
+> See [docs/status.md](docs/status.md) for what works today, [docs/PROGRESS.md](docs/PROGRESS.md) for the roadmap, and [docs/](docs/) for the full documentation.
+
 DocPilot is an enterprise-grade, event-driven Java 21 / Spring Boot platform that transforms organizational documents into ready-to-deliver communications (Email and Social Media). It combines **Spring AI** and **PostgreSQL + pgvector** retrieval-augmented generation (RAG) with a distributed, fault-tolerant backend engineered with **Apache Kafka**, the **Transactional Outbox Pattern**, idempotent consumers, Dead Letter Queue (DLQ) replay, **Redis** rate limiting, and full **OpenTelemetry** observability.
 
 ---

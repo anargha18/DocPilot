@@ -17,9 +17,12 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 @Slf4j
+/**
+ * Deterministic offline stand-in for an LLM, active when {@code docpilot.ai.mock=true}.
+ * Lets the full pipeline run locally without an OpenAI key. Contains no failure-injection
+ * hooks: tests that need AI failures stub the {@code chatModel} bean instead.
+ */
 public class MockChatModel implements ChatModel {
-
-    public static volatile boolean FORCE_FAILURE = false;
 
     private final ObjectMapper objectMapper = new ObjectMapper();
 
@@ -27,13 +30,6 @@ public class MockChatModel implements ChatModel {
     public ChatResponse call(Prompt prompt) {
         String promptString = prompt.getContents();
         log.info("MockChatModel processing prompt (length: {})", promptString != null ? promptString.length() : 0);
-
-        if (FORCE_FAILURE || (promptString != null && (promptString.contains("FORCE_AI_FAILURE")
-                || promptString.contains("SIMULATE_FAILURE")
-                || promptString.contains("SIMULATE_AI_FAILURE")))) {
-            log.warn("MockChatModel throwing simulated failure");
-            throw new RuntimeException("Simulated AI generation failure");
-        }
 
         String lower = promptString != null ? promptString.toLowerCase() : "";
 

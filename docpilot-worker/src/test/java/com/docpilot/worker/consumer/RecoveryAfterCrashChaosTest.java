@@ -166,7 +166,6 @@ class RecoveryAfterCrashChaosTest {
                 .fileSize(doc.getFileSize())
                 .uploadTimestamp(doc.getUploadTimestamp())
                 .eventId(eventId)
-                .forceFailure(false)
                 .build();
 
         ProducerRecord<Object, Object> record = new ProducerRecord<>(

@@ -43,7 +43,6 @@ public class SocialMediaDeliveryConsumer {
         String headerEventId = extractHeader(record, "X-Event-Id");
         String headerCorrelationId = extractHeader(record, "X-Correlation-Id");
         String traceParent = extractHeader(record, "traceparent");
-        boolean forceFailure = "true".equalsIgnoreCase(extractHeader(record, "X-Force-Failure"));
 
         ContentApprovedEvent event = parseEvent(payload);
         if (event != null && event.getType() != null && event.getType() != CommunicationType.SOCIAL) {
@@ -84,11 +83,6 @@ public class SocialMediaDeliveryConsumer {
         if (communicationId == null) {
             log.warn("SocialMediaDeliveryConsumer: Unable to resolve communicationId for event [{}]. Skipping.", eventId);
             return;
-        }
-
-        if (forceFailure) {
-            log.warn("Simulated failure for social consumer event [{}]. Triggering retry/DLQ.", eventId);
-            throw new RuntimeException("Simulated social media consumer failure for event: " + eventId);
         }
 
         if (idempotentConsumerService.isAlreadyProcessed(eventId, CONSUMER_NAME)) {

@@ -44,7 +44,6 @@ public class DocumentAnalysisConsumer {
         String eventId = extractHeader(record, "X-Event-Id");
         String headerCorrelationId = extractHeader(record, "X-Correlation-Id");
         String traceParent = extractHeader(record, "traceparent");
-        boolean forceFailure = "true".equalsIgnoreCase(extractHeader(record, "X-Force-Failure"));
 
         DocumentUploadedEvent event = null;
         if (payload != null && !payload.isBlank()) {
@@ -55,15 +54,6 @@ public class DocumentAnalysisConsumer {
                 }
                 if (headerCorrelationId == null && event.getCorrelationId() != null) {
                     headerCorrelationId = event.getCorrelationId();
-                }
-                if (!forceFailure && event.isForceFailure()) {
-                    forceFailure = true;
-                }
-                if (!forceFailure && event.getFilename() != null) {
-                    String lower = event.getFilename().toLowerCase();
-                    if (lower.contains("fail") || lower.contains("dlq")) {
-                        forceFailure = true;
-                    }
                 }
             } catch (Exception e) {
                 log.warn("Could not deserialize payload as DocumentUploadedEvent: {}", e.getMessage());
@@ -89,14 +79,6 @@ public class DocumentAnalysisConsumer {
                 documentId = UUID.fromString(key);
             } catch (Exception ignored) {
             }
-        }
-
-        if (forceFailure) {
-            if (documentId != null) {
-                documentAnalysisService.markFailed(documentId, "Forced failure simulation: " + eventId);
-            }
-            log.warn("Simulating failure for eventId [{}]. Triggering retry/DLQ.", eventId);
-            throw new RuntimeException("Simulated consumer failure for event: " + eventId);
         }
 
         if (idempotentConsumerService.isAlreadyProcessed(eventId, CONSUMER_NAME)) {

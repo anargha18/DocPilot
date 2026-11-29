@@ -1,7 +1,7 @@
 package com.docpilot.worker.service;
 
 import com.docpilot.common.service.DocumentEmbeddingService;
-import com.docpilot.worker.ai.MockEmbeddingModel;
+import com.docpilot.common.ai.MockEmbeddingModel;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.ai.document.Document;

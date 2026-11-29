@@ -94,7 +94,6 @@ class EventDrivenBackboneIntegrationTest {
                 .storageKey("documents/" + docId + "/annual-plan.pdf")
                 .uploadTimestamp(Instant.now())
                 .eventId(eventId)
-                .forceFailure(false)
                 .build();
 
         String payload = objectMapper.writeValueAsString(event);
@@ -147,7 +146,6 @@ class EventDrivenBackboneIntegrationTest {
                 .storageKey("documents/" + docId + "/corrupt.pdf")
                 .uploadTimestamp(Instant.now())
                 .eventId(eventId)
-                .forceFailure(true)
                 .build();
 
         String payload = objectMapper.writeValueAsString(event);

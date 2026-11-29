@@ -27,5 +27,4 @@ public class DocumentUploadedEvent {
     private Instant uploadTimestamp;
     private UUID eventId;
     private String correlationId;
-    private boolean forceFailure;
 }

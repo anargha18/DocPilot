@@ -18,6 +18,11 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 
+/**
+ * Test-only consumer used to verify the Kafka backbone (idempotency, retries, DLQ routing)
+ * independently of real business consumers. Sending the {@code X-Force-Failure: true}
+ * header makes it throw, which exercises the retry → DLQ path.
+ */
 @Slf4j
 @Component
 @ConditionalOnProperty(name = "docpilot.dummy-consumer.enabled", havingValue = "true", matchIfMissing = false)
@@ -61,15 +66,6 @@ public class DummyDocumentConsumer {
                 event = objectMapper.readValue(payload, DocumentUploadedEvent.class);
                 if (eventId == null && event.getEventId() != null) {
                     eventId = event.getEventId().toString();
-                }
-                if (!forceFailure && event.isForceFailure()) {
-                    forceFailure = true;
-                }
-                if (!forceFailure && event.getFilename() != null) {
-                    String lower = event.getFilename().toLowerCase();
-                    if (lower.contains("fail") || lower.contains("dlq")) {
-                        forceFailure = true;
-                    }
                 }
             } catch (Exception e) {
                 log.warn("Could not parse payload as DocumentUploadedEvent: {}", e.getMessage());

@@ -116,7 +116,6 @@ class DocumentAnalysisConsumerIntegrationTest {
                 .fileSize(doc.getFileSize())
                 .uploadTimestamp(doc.getUploadTimestamp())
                 .eventId(eventId)
-                .forceFailure(false)
                 .build();
 
         String payload = objectMapper.writeValueAsString(event);
@@ -188,9 +187,10 @@ class DocumentAnalysisConsumerIntegrationTest {
                 .fileSize(doc.getFileSize())
                 .uploadTimestamp(doc.getUploadTimestamp())
                 .eventId(eventId)
-                .forceFailure(true)
                 .build();
 
+        // Real failure: the storage key points at an object that was never uploaded,
+        // so the download step throws and the consumer must mark the document FAILED.
         String payload = objectMapper.writeValueAsString(event);
         ProducerRecord<Object, Object> record = new ProducerRecord<>(
                 KafkaTopics.DOCUMENT_UPLOADED,
@@ -198,7 +198,6 @@ class DocumentAnalysisConsumerIntegrationTest {
                 payload
         );
         record.headers().add(new RecordHeader("X-Event-Id", eventId.toString().getBytes(StandardCharsets.UTF_8)));
-        record.headers().add(new RecordHeader("X-Force-Failure", "true".getBytes(StandardCharsets.UTF_8)));
 
         kafkaTemplate.send(record).get(5, TimeUnit.SECONDS);
 
@@ -242,7 +241,6 @@ class DocumentAnalysisConsumerIntegrationTest {
                 .fileSize(doc.getFileSize())
                 .uploadTimestamp(doc.getUploadTimestamp())
                 .eventId(eventId)
-                .forceFailure(false)
                 .build();
 
         String payload = objectMapper.writeValueAsString(event);

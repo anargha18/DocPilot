@@ -53,20 +53,4 @@ public class Document extends BaseEntity {
 
     @Column(name = "trace_parent")
     private String traceParent;
-
-    public String getFilename() {
-        return filename;
-    }
-
-    public void setFilename(String filename) {
-        this.filename = filename;
-    }
-
-    public String getFileName() {
-        return filename;
-    }
-
-    public void setFileName(String fileName) {
-        this.filename = fileName;
-    }
 }

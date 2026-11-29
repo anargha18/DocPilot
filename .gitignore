@@ -55,5 +55,6 @@ Thumbs.db
 # Docker data mounts (if mounted locally)
 docker-data/
 
-#dev-help
-PROJECT.md
+# IDE (Eclipse/VS Code Java) compiler output and local runtime logs
+bin/
+logs/

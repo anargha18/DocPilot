@@ -35,7 +35,7 @@ class DocumentRepositoryTest extends AbstractPostgresRepositoryTest {
         assertThat(saved.getId()).isNotNull();
         assertThat(saved.getStatus()).isEqualTo(DocumentStatus.UPLOADED);
         assertThat(saved.getFilename()).isEqualTo("annual-report-2025.pdf");
-        assertThat(saved.getFileName()).isEqualTo("annual-report-2025.pdf");
+        assertThat(saved.getFilename()).isEqualTo("annual-report-2025.pdf");
         assertThat(saved.getContentType()).isEqualTo("application/pdf");
         assertThat(saved.getFileSize()).isEqualTo(2048576L);
         assertThat(saved.getStorageKey()).isEqualTo("documents/2025/annual-report.pdf");

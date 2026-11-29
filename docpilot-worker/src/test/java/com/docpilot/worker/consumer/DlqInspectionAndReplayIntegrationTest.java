@@ -17,6 +17,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.mock.mockito.SpyBean;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.kafka.test.context.EmbeddedKafka;
 import org.springframework.test.annotation.DirtiesContext;
@@ -28,8 +29,11 @@ import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doAnswer;
 import static org.awaitility.Awaitility.await;
 
 @SpringBootTest(properties = {
@@ -66,8 +70,10 @@ class DlqInspectionAndReplayIntegrationTest {
     @Autowired
     private DocumentAnalysisRepository documentAnalysisRepository;
 
-    @Autowired
+    @SpyBean
     private StorageService storageService;
+
+    private final AtomicBoolean storageAvailable = new AtomicBoolean(true);
 
     @Autowired
     private DlqManagementService dlqManagementService;
@@ -94,7 +100,15 @@ class DlqInspectionAndReplayIntegrationTest {
         doc = documentRepository.save(doc);
         UUID docId = doc.getId();
 
-        // 1. Publish event with forceFailure in header to test DLQ routing
+        // 1. Inject a transient storage outage, then publish the event so retries exhaust and it lands in the DLQ
+        storageAvailable.set(false);
+        doAnswer(invocation -> {
+            if (!storageAvailable.get()) {
+                throw new IllegalStateException("Injected transient storage outage");
+            }
+            return invocation.callRealMethod();
+        }).when(storageService).download(anyString());
+
         DocumentUploadedEvent event = DocumentUploadedEvent.builder()
                 .documentId(docId)
                 .filename(filename)
@@ -103,7 +117,6 @@ class DlqInspectionAndReplayIntegrationTest {
                 .fileSize(doc.getFileSize())
                 .uploadTimestamp(doc.getUploadTimestamp())
                 .eventId(eventId)
-                .forceFailure(false)
                 .build();
 
         String payload = objectMapper.writeValueAsString(event);
@@ -113,7 +126,6 @@ class DlqInspectionAndReplayIntegrationTest {
                 payload
         );
         failRecord.headers().add(new RecordHeader("X-Event-Id", eventId.toString().getBytes(StandardCharsets.UTF_8)));
-        failRecord.headers().add(new RecordHeader("X-Force-Failure", "true".getBytes(StandardCharsets.UTF_8)));
 
         kafkaTemplate.send(failRecord).get(5, TimeUnit.SECONDS);
 
@@ -137,7 +149,8 @@ class DlqInspectionAndReplayIntegrationTest {
         assertThat(captured.getPayload()).contains(filename);
         assertThat(captured.getHeaders()).containsKey("X-Event-Id");
 
-        // 4. Test DLQ Replay: Replay message back to main topic using DlqManagementService
+        // 4. Storage recovers; replay the message back to the main topic using DlqManagementService
+        storageAvailable.set(true);
         int replayed = dlqManagementService.replayDlq(dlqTopic, KafkaTopics.DOCUMENT_UPLOADED, 10);
         assertThat(replayed).isGreaterThanOrEqualTo(1);
 

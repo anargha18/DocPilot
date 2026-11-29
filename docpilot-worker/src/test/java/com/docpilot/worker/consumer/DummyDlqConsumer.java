@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 
+/** Test-only monitor that records messages landing on document.uploaded.dlq. */
 @Slf4j
 @Component
 public class DummyDlqConsumer {

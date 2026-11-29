@@ -38,10 +38,10 @@ docpilot:
   ai:
     mock: ${DOCPILOT_AI_MOCK:true}
   storage:
-    endpoint: ${MINIO_ENDPOINT:http://localhost:9000}
-    access-key: ${MINIO_ACCESS_KEY:minioadmin}
-    secret-key: ${MINIO_SECRET_KEY:minioadmin}
-    bucket: ${MINIO_BUCKET:docpilot-documents}
+    endpoint: ${DOCPILOT_STORAGE_ENDPOINT:http://localhost:9000}
+    access-key: ${DOCPILOT_STORAGE_ACCESS_KEY:minioadmin}
+    secret-key: ${DOCPILOT_STORAGE_SECRET_KEY:minioadmin}
+    bucket: ${DOCPILOT_STORAGE_BUCKET:docpilot-documents}
   kafka:
     retry:
       max-attempts: 3
@@ -136,9 +136,10 @@ spring:
     driver-class-name: org.postgresql.Driver
   kafka:
     bootstrap-servers: ${SPRING_KAFKA_BOOTSTRAP_SERVERS:kafka:29092}
-  docpilot:
-    storage:
-      endpoint: ${DOCPILOT_STORAGE_ENDPOINT:http://minio:9000}
-      access-key: ${DOCPILOT_STORAGE_ACCESS_KEY:minioadmin}
-      secret-key: ${DOCPILOT_STORAGE_SECRET_KEY:minioadmin}
-      bucket: ${DOCPILOT_STORAGE_BUCKET:docpilot-documents}
+
+docpilot:
+  storage:
+    endpoint: ${DOCPILOT_STORAGE_ENDPOINT:http://minio:9000}
+    access-key: ${DOCPILOT_STORAGE_ACCESS_KEY:minioadmin}
+    secret-key: ${DOCPILOT_STORAGE_SECRET_KEY:minioadmin}
+    bucket: ${DOCPILOT_STORAGE_BUCKET:docpilot-documents}

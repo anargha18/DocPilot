@@ -1,0 +1,30 @@
+# DocPilot Documentation
+
+| Start with | Why |
+|---|---|
+| [PROGRESS.md](PROGRESS.md) | Redesign phases, what has been done, what is next. Read this first in every session. |
+| [status.md](status.md) | What actually works today, and what is stubbed or broken. |
+| [review/2026-11-22-architecture-review.md](review/2026-11-22-architecture-review.md) | Full list of findings (`F-xx`) driving the redesign. |
+
+## Sections
+
+| Folder | Contents | State |
+|---|---|---|
+| [01-overview/](01-overview/) | [requirements.md](01-overview/requirements.md): product description, functional and non-functional requirements | Available |
+| [02-architecture/](02-architecture/) | [current-architecture.md](02-architecture/current-architecture.md): containers, modules, sequence diagrams (as-is) | Available (as-is); target architecture in Phase 4 |
+| [03-design/](03-design/) | [event-catalog.md](03-design/event-catalog.md): Kafka topics, keys, headers, payloads (as-is) | Available (as-is); state machines, API conventions, error model in Phases 3–4 |
+| [04-data/](04-data/) | [current-schema.md](04-data/current-schema.md): ERD, migrations, indexes (as-is) | Available (as-is); redesigned schema in Phase 3 |
+| `05-ai/` | AI pipeline, prompts, RAG, evaluation, cost | Planned (Phase 7) |
+| `06-reliability/` | Outbox, idempotency, retries/DLQ, failure modes | Planned (Phase 2) |
+| `07-security/` | Authentication, authorization, threat model | Planned (Phase 5) |
+| `08-observability/` | Logs, metrics, traces, dashboards | Planned (Phase 4) |
+| `09-frontend/` | Frontend architecture and UI flows | Planned (Phase 6) |
+| `10-operations/` | Local dev, Compose, Kubernetes, configuration reference, runbooks | Planned (Phase 8) |
+| [adr/](adr/) | Architecture Decision Records | 5 accepted |
+| `interview-guide.md` | Talking points and trade-offs | Planned (Phase 9) |
+
+## Keeping docs in sync
+- Every phase updates [PROGRESS.md](PROGRESS.md) and [status.md](status.md) before it is considered done.
+- "As-is" documents describe the code exactly as it is; they are rewritten (not appended to) when the code changes.
+- Diagrams are Mermaid inside Markdown so they are versioned and reviewed with the code.
+- A new significant decision gets a new ADR; accepted ADRs are not edited, only superseded.

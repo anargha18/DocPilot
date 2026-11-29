@@ -100,7 +100,6 @@ public class DocumentService {
                     .fileSize(document.getFileSize())
                     .uploadTimestamp(document.getUploadTimestamp())
                     .correlationId(correlationId)
-                    .forceFailure(originalFilename.toLowerCase().contains("fail") || originalFilename.toLowerCase().contains("dlq"))
                     .build();
 
             String payloadJson;

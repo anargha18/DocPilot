@@ -127,9 +127,6 @@ public class DlqManagementService {
         String eventId = null;
         if (msg.getHeaders() != null) {
             for (Map.Entry<String, String> entry : msg.getHeaders().entrySet()) {
-                if ("X-Force-Failure".equalsIgnoreCase(entry.getKey())) {
-                    continue; // Skip simulated failure headers on replay so processing can succeed
-                }
                 if (entry.getValue() != null) {
                     record.headers().add(new RecordHeader(entry.getKey(), entry.getValue().getBytes(StandardCharsets.UTF_8)));
                 }

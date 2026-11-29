@@ -1,6 +1,5 @@
 package com.docpilot.api.controller;
 
-import com.docpilot.common.ai.MockChatModel;
 import com.docpilot.common.domain.ActionType;
 import com.docpilot.common.domain.ActivityLog;
 import com.docpilot.common.domain.Communication;
@@ -17,13 +16,14 @@ import com.docpilot.common.repository.DocumentAnalysisRepository;
 import com.docpilot.common.repository.DocumentRepository;
 import com.docpilot.common.repository.OutboxEventRepository;
 import com.docpilot.common.service.DocumentEmbeddingService;
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.mock.mockito.SpyBean;
+import org.springframework.ai.chat.model.ChatModel;
+import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.http.MediaType;
 import org.springframework.security.test.context.support.WithMockUser;
 import org.springframework.test.context.ActiveProfiles;
@@ -35,6 +35,8 @@ import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.containsString;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -67,11 +69,9 @@ class ContentGenerationIntegrationTest {
     @Autowired
     private DocumentEmbeddingService documentEmbeddingService;
 
-    @BeforeEach
-    @AfterEach
-    void resetFlags() {
-        MockChatModel.FORCE_FAILURE = false;
-    }
+    /** Spy on the mock AI bean so individual tests can inject model failures (reset automatically after each test). */
+    @SpyBean(name = "chatModel")
+    private ChatModel chatModel;
 
     private Document createAndAnalyzeDocument(String specificFact) {
         Document document = Document.builder()
@@ -248,7 +248,7 @@ class ContentGenerationIntegrationTest {
         Document doc = createAndAnalyzeDocument(specificFact);
 
         // Force AI failure
-        MockChatModel.FORCE_FAILURE = true;
+        doThrow(new RuntimeException("Simulated AI generation failure")).when(chatModel).call(any(Prompt.class));
 
         String requestJson = """
                 {

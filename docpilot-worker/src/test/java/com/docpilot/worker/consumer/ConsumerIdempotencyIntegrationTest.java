@@ -171,7 +171,6 @@ class ConsumerIdempotencyIntegrationTest {
                 .fileSize(doc.getFileSize())
                 .uploadTimestamp(doc.getUploadTimestamp())
                 .eventId(eventId)
-                .forceFailure(false)
                 .build();
 
         String payload = objectMapper.writeValueAsString(event);
