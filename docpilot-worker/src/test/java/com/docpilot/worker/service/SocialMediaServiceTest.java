@@ -11,7 +11,7 @@ import com.docpilot.common.repository.ActivityLogRepository;
 import com.docpilot.common.repository.CommunicationRepository;
 import com.docpilot.common.repository.OutboxEventRepository;
 import com.docpilot.worker.delivery.social.XApiClient;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import io.github.resilience4j.circuitbreaker.CircuitBreaker;
 import io.github.resilience4j.timelimiter.TimeLimiter;
 import org.junit.jupiter.api.BeforeEach;
@@ -59,7 +59,7 @@ class SocialMediaServiceTest {
 
     @BeforeEach
     void setUp() {
-        objectMapper = new ObjectMapper().findAndRegisterModules();
+        objectMapper = new ObjectMapper();
 
         CircuitBreaker circuitBreaker = CircuitBreaker.ofDefaults("socialCircuitBreaker");
         TimeLimiter timeLimiter = TimeLimiter.of(Duration.ofSeconds(5));

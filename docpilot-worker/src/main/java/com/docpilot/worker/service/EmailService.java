@@ -13,7 +13,7 @@ import com.docpilot.common.repository.ActivityLogRepository;
 import com.docpilot.common.repository.CommunicationRepository;
 import com.docpilot.common.repository.OutboxEventRepository;
 import com.docpilot.worker.delivery.email.EmailSenderClient;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import io.github.resilience4j.circuitbreaker.CircuitBreaker;
 import io.github.resilience4j.timelimiter.TimeLimiter;
 import lombok.RequiredArgsConstructor;

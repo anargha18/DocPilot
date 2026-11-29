@@ -22,7 +22,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class RedisRateLimiterIntegrationTest {
 
     @Container
-    static final GenericContainer<?> redis = new GenericContainer<>(DockerImageName.parse("redis:7-alpine"))
+    static final GenericContainer<?> redis = new GenericContainer<>(DockerImageName.parse("redis:8.12.0-alpine"))
             .withExposedPorts(6379);
 
     @DynamicPropertySource

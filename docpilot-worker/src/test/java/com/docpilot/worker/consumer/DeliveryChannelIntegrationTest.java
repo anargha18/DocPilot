@@ -17,7 +17,7 @@ import com.docpilot.common.repository.OutboxEventRepository;
 import com.docpilot.worker.delivery.social.XApiClient;
 import com.docpilot.worker.service.EmailService;
 import com.docpilot.worker.service.SocialMediaService;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import com.icegreen.greenmail.util.GreenMail;
 import com.icegreen.greenmail.util.GreenMailUtil;
 import com.icegreen.greenmail.util.ServerSetup;
@@ -32,7 +32,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.mock.mockito.SpyBean;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.kafka.test.context.EmbeddedKafka;
 import org.springframework.test.annotation.DirtiesContext;
@@ -128,7 +128,7 @@ class DeliveryChannelIntegrationTest {
     @Autowired
     private SocialMediaService socialMediaService;
 
-    @SpyBean
+    @MockitoSpyBean
     private XApiClient xApiClient;
 
     @Autowired

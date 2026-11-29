@@ -1,13 +1,12 @@
 package com.docpilot.common.ai;
 
 import com.docpilot.common.model.DocumentAnalysisResult;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.Generation;
-import org.springframework.ai.chat.prompt.ChatOptions;
 import org.springframework.ai.chat.prompt.Prompt;
 import reactor.core.publisher.Flux;
 
@@ -219,11 +218,6 @@ public class MockChatModel implements ChatModel {
             sb.append(m.group(1).trim()).append("\n");
         }
         return sb.toString().trim();
-    }
-
-    @Override
-    public ChatOptions getDefaultOptions() {
-        return null;
     }
 
     @Override

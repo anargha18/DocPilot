@@ -4,7 +4,7 @@ import com.docpilot.common.event.DocumentUploadedEvent;
 import com.docpilot.common.event.KafkaTopics;
 import com.docpilot.common.idempotency.IdempotentConsumerService;
 import com.docpilot.worker.service.DocumentAnalysisService;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.kafka.clients.consumer.ConsumerRecord;

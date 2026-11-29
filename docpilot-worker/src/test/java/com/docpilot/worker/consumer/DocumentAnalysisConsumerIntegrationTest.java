@@ -14,7 +14,7 @@ import com.docpilot.common.repository.DocumentRepository;
 import com.docpilot.common.repository.OutboxEventRepository;
 import com.docpilot.common.repository.ProcessedEventRepository;
 import com.docpilot.common.storage.StorageService;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.common.header.internals.RecordHeader;
 import org.junit.jupiter.api.DisplayName;

@@ -1,17 +1,17 @@
 # DocPilot — AI-Assisted Organizational Communication Platform
 
-[![Java](https://img.shields.io/badge/Java-21-orange.svg)](https://openjdk.org/projects/jdk/21/)
-[![Spring Boot](https://img.shields.io/badge/Spring%20Boot-3.3.4-brightgreen.svg)](https://spring.io/projects/spring-boot)
-[![Spring AI](https://img.shields.io/badge/Spring%20AI-1.0.0-blue.svg)](https://spring.io/projects/spring-ai)
-[![Apache Kafka](https://img.shields.io/badge/Apache%20Kafka-3.8.0-black.svg)](https://kafka.apache.org/)
-[![PostgreSQL](https://img.shields.io/badge/PostgreSQL%20%2B%20pgvector-16-blue.svg)](https://github.com/pgvector/pgvector)
+[![Java](https://img.shields.io/badge/Java-25-orange.svg)](https://openjdk.org/projects/jdk/25/)
+[![Spring Boot](https://img.shields.io/badge/Spring%20Boot-4.2.0-brightgreen.svg)](https://spring.io/projects/spring-boot)
+[![Spring AI](https://img.shields.io/badge/Spring%20AI-2.1.0-blue.svg)](https://spring.io/projects/spring-ai)
+[![Apache Kafka](https://img.shields.io/badge/Apache%20Kafka-4.4.0-black.svg)](https://kafka.apache.org/)
+[![PostgreSQL](https://img.shields.io/badge/PostgreSQL%20%2B%20pgvector-18-blue.svg)](https://github.com/pgvector/pgvector)
 [![Swagger](https://img.shields.io/badge/OpenAPI%203.0-Swagger%20UI-green.svg)](http://localhost:8080/swagger-ui.html)
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 
 > **Project status:** DocPilot is being redesigned in phases. Some features below are planned or stubbed rather than finished.
 > See [docs/status.md](docs/status.md) for what works today, [docs/PROGRESS.md](docs/PROGRESS.md) for the roadmap, and [docs/](docs/) for the full documentation.
 
-DocPilot is an enterprise-grade, event-driven Java 21 / Spring Boot platform that transforms organizational documents into ready-to-deliver communications (Email and Social Media). It combines **Spring AI** and **PostgreSQL + pgvector** retrieval-augmented generation (RAG) with a distributed, fault-tolerant backend engineered with **Apache Kafka**, the **Transactional Outbox Pattern**, idempotent consumers, Dead Letter Queue (DLQ) replay, **Redis** rate limiting, and full **OpenTelemetry** observability.
+DocPilot is an enterprise-grade, event-driven Java 25 / Spring Boot 4 platform that transforms organizational documents into ready-to-deliver communications (Email and Social Media). It combines **Spring AI** and **PostgreSQL + pgvector** retrieval-augmented generation (RAG) with a distributed, fault-tolerant backend engineered with **Apache Kafka**, the **Transactional Outbox Pattern**, idempotent consumers, Dead Letter Queue (DLQ) replay, **Redis** rate limiting, and full **OpenTelemetry** observability.
 
 ---
 
@@ -27,7 +27,7 @@ DocPilot was designed to showcase production-grade backend engineering and distr
   - **Resilience & Circuit Breaking**: Resilience4j Circuit Breakers and Time Limiters isolating external service delivery (SMTP / X API) from core operations.
   - **Dead Letter Queue (DLQ) & Replay Engine**: Automatic error recovery routing exhausted retries to `*.dlq` topics with an administrative REST API for inspection and re-injection.
   - **Optimistic Locking**: Entity versioning (`@Version`) on `Document` and `Communication` guarding against lost updates in concurrent workflows.
-- **Data & Storage**: PostgreSQL 16 with `pgvector` HNSW indexing for cosine similarity retrieval, MinIO S3-compatible object storage for document files, and Redis for distributed rate limiting and token caching.
+- **Data & Storage**: PostgreSQL 18 with `pgvector` HNSW indexing for cosine similarity retrieval, MinIO S3-compatible object storage for document files, and Redis for distributed rate limiting and token caching.
 - **AI & RAG Integration**: Spring AI `ChatClient` with structured prompt templates, document parsing via Apache Tika, semantic text chunking, OpenAI embeddings, and similarity-grounded content generation.
 - **Cloud Native**: Multi-stage Docker builds producing lightweight Alpine JRE images running as non-root users, Kubernetes manifests with Kustomize, and health/liveness probes tied directly to Spring Boot Actuator.
 - **Full-Stack Observability**: Structured JSON logging via Logstash, Prometheus metrics scraping, custom business metrics via Micrometer, Grafana dashboards, OpenTelemetry distributed tracing with Jaeger, and correlation ID propagation across HTTP headers and Kafka records.
@@ -59,7 +59,7 @@ DocPilot was designed to showcase production-grade backend engineering and distr
                                          |          | ACID Transaction (Outbox Pattern)
                                          |          v
                                          |   +------------------------------------+
-                                         |   |  PostgreSQL 16 + pgvector (:5432)  |
+                                         |   |  PostgreSQL 18 + pgvector (:5432)  |
                                          |   |  - documents      - communications |
                                          |   |  - outbox_events  - vector_store   |
                                          |   |  - activity_logs  - processed_evts |
@@ -146,7 +146,7 @@ When running the application, live OpenAPI 3.0 documentation and the interactive
 
 ### Prerequisites
 
-- **Java 21** (JDK)
+- **Java 25** (JDK). Gradle downloads it automatically through the toolchain resolver if it is not installed.
 - **Docker** and **Docker Compose**
 - *(Optional)* **Kubernetes CLI (`kubectl`)** and **Kind / Minikube** for Kubernetes deployment
 

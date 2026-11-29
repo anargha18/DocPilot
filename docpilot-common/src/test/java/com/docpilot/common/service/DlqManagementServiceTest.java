@@ -85,7 +85,7 @@ class DlqManagementServiceTest {
         );
 
         when(consumer.poll(any(Duration.class)))
-                .thenReturn(new ConsumerRecords<>(Map.of(tp, List.of(record))));
+                .thenReturn(new ConsumerRecords<>(Map.of(tp, List.of(record)), Map.of()));
 
         List<DlqMessageDto> messages = dlqService.inspectDlq("document.uploaded.dlq", 5);
 
@@ -112,7 +112,7 @@ class DlqManagementServiceTest {
         );
 
         when(consumer.poll(any(Duration.class)))
-                .thenReturn(new ConsumerRecords<>(Map.of(tp, List.of(record))));
+                .thenReturn(new ConsumerRecords<>(Map.of(tp, List.of(record)), Map.of()));
 
         when(kafkaTemplate.send(any(ProducerRecord.class))).thenReturn(CompletableFuture.completedFuture(null));
 

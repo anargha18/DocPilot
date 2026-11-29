@@ -1,6 +1,6 @@
 plugins {
-    id 'org.springframework.boot' version '3.3.4' apply false
-    id 'io.spring.dependency-management' version '1.1.6' apply false
+    id 'org.springframework.boot' version '4.2.0' apply false
+    id 'io.spring.dependency-management' version '1.1.7' apply false
 }
 
 allprojects {
@@ -9,7 +9,6 @@ allprojects {
 
     repositories {
         mavenCentral()
-        maven { url 'https://repo.spring.io/milestone' }
     }
 }
 
@@ -19,17 +18,14 @@ subprojects {
 
     java {
         toolchain {
-            languageVersion = JavaLanguageVersion.of(21)
+            languageVersion = JavaLanguageVersion.of(25)
         }
     }
 
-    ext['testcontainers.version'] = '1.20.6'
-
     dependencyManagement {
         imports {
-            mavenBom 'org.testcontainers:testcontainers-bom:1.20.6'
             mavenBom org.springframework.boot.gradle.plugin.SpringBootPlugin.BOM_COORDINATES
-            mavenBom 'org.springframework.ai:spring-ai-bom:1.0.0'
+            mavenBom 'org.springframework.ai:spring-ai-bom:2.1.0'
         }
     }
 
@@ -46,9 +42,6 @@ subprojects {
 
     tasks.named('test') {
         useJUnitPlatform()
-        systemProperty 'api.version', '1.44'
-        environment 'DOCKER_HOST', System.getenv('DOCKER_HOST') ?: "unix://${System.getProperty('user.home')}/.docker/run/docker.sock"
-        environment 'TESTCONTAINERS_RYUK_DISABLED', 'true'
     }
 }
 

@@ -5,7 +5,7 @@ import com.docpilot.common.event.ContentApprovedEvent;
 import com.docpilot.common.event.KafkaTopics;
 import com.docpilot.common.idempotency.IdempotentConsumerService;
 import com.docpilot.worker.service.SocialMediaService;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.kafka.clients.consumer.ConsumerRecord;

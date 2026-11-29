@@ -44,3 +44,10 @@ docpilot:
   storage:
     bucket: docpilot-test-documents
 
+
+management:
+  health:
+    redis:
+      # Tests run without Redis (the rate limiter fails open); the Redis-backed limiter
+      # has its own Testcontainers test (RedisRateLimiterIntegrationTest). F-27.
+      enabled: false

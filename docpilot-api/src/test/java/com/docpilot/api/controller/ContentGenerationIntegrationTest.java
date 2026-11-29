@@ -19,9 +19,9 @@ import com.docpilot.common.service.DocumentEmbeddingService;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.mock.mockito.SpyBean;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.http.MediaType;
@@ -70,7 +70,7 @@ class ContentGenerationIntegrationTest {
     private DocumentEmbeddingService documentEmbeddingService;
 
     /** Spy on the mock AI bean so individual tests can inject model failures (reset automatically after each test). */
-    @SpyBean(name = "chatModel")
+    @MockitoSpyBean(name = "chatModel")
     private ChatModel chatModel;
 
     private Document createAndAnalyzeDocument(String specificFact) {

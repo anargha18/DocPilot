@@ -14,7 +14,7 @@ import com.docpilot.common.repository.DocumentRepository;
 import com.docpilot.common.repository.OutboxEventRepository;
 import com.docpilot.common.storage.StorageService;
 import com.docpilot.common.service.DocumentEmbeddingService;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.common.header.internals.RecordHeader;
 import org.junit.jupiter.api.DisplayName;
@@ -22,7 +22,8 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.kafka.core.KafkaTemplate;
-import org.springframework.test.context.ActiveProfiles;
+import org.springframework.context.annotation.Import;
+import com.docpilot.worker.support.WorkerTestcontainers;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -36,24 +37,20 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 
 @SpringBootTest(properties = {
-        "spring.datasource.url=jdbc:postgresql://localhost:5432/docpilot",
-        "spring.datasource.username=docpilot",
-        "spring.datasource.password=docpilot_secret",
-        "spring.datasource.driver-class-name=org.postgresql.Driver",
         "spring.jpa.hibernate.ddl-auto=none",
         "spring.flyway.enabled=true",
-        "spring.flyway.validate-on-migrate=false",
-        "spring.kafka.bootstrap-servers=localhost:9092",
         "spring.ai.vectorstore.type=pgvector",
         "spring.ai.vectorstore.pgvector.initialize-schema=false",
         "spring.ai.vectorstore.pgvector.schema-validation=false",
-        "docpilot.storage.endpoint=http://localhost:9000",
+        // No MinIO container yet (public MinIO images were discontinued; replacement pending owner decision).
+        // An unreachable endpoint makes MinioStorageService use its in-memory fallback deterministically.
+        "docpilot.storage.endpoint=http://localhost:1",
         "docpilot.ai.mock=true",
         "docpilot.dummy-consumer.enabled=false",
         "docpilot.analysis-consumer.enabled=true",
         "docpilot.outbox.relay.enabled=false"
 })
-@ActiveProfiles("local")
+@Import(WorkerTestcontainers.class)
 class DocumentAnalysisLivePipelineIntegrationTest {
 
     @Autowired

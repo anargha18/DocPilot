@@ -7,7 +7,7 @@ import com.docpilot.common.idempotency.IdempotentConsumerService;
 import com.docpilot.common.outbox.OutboxRelay;
 import com.docpilot.common.repository.OutboxEventRepository;
 import com.docpilot.common.repository.ProcessedEventRepository;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.common.header.internals.RecordHeader;

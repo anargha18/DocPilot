@@ -13,8 +13,8 @@ import com.docpilot.common.event.KafkaTopics;
 import com.docpilot.common.repository.ActivityLogRepository;
 import com.docpilot.common.repository.DocumentRepository;
 import com.docpilot.common.repository.OutboxEventRepository;
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -105,7 +105,7 @@ public class DocumentService {
             String payloadJson;
             try {
                 payloadJson = objectMapper.writeValueAsString(eventPayload);
-            } catch (JsonProcessingException e) {
+            } catch (JacksonException e) {
                 throw new RuntimeException("Failed to serialize document uploaded event", e);
             }
 

@@ -10,14 +10,14 @@ import com.docpilot.common.repository.DocumentAnalysisRepository;
 import com.docpilot.common.repository.DocumentRepository;
 import com.docpilot.common.service.DlqManagementService;
 import com.docpilot.common.storage.StorageService;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.common.header.internals.RecordHeader;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.mock.mockito.SpyBean;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.kafka.test.context.EmbeddedKafka;
 import org.springframework.test.annotation.DirtiesContext;
@@ -70,7 +70,7 @@ class DlqInspectionAndReplayIntegrationTest {
     @Autowired
     private DocumentAnalysisRepository documentAnalysisRepository;
 
-    @SpyBean
+    @MockitoSpyBean
     private StorageService storageService;
 
     private final AtomicBoolean storageAvailable = new AtomicBoolean(true);

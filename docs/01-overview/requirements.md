@@ -151,8 +151,8 @@ Users can view their previous documents and every action performed on each one.
 
 | Category | Technology |
 |---|---|
-| Language | Java 21 |
-| Backend | Spring Boot 3 |
+| Language | Java 25 |
+| Backend | Spring Boot 4 |
 | AI Framework | Spring AI |
 | LLM | OpenAI |
 | AI Interface | Spring AI `ChatClient` |

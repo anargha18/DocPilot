@@ -79,7 +79,7 @@ public class MinioStorageService implements StorageService {
                                     PutObjectArgs.builder()
                                             .bucket(bucket)
                                             .object(storageKey)
-                                            .stream(new ByteArrayInputStream(data), data.length, -1)
+                                            .stream(new ByteArrayInputStream(data), (long) data.length, null)
                                             .contentType(contentType)
                                             .build()
                             );
@@ -93,7 +93,7 @@ public class MinioStorageService implements StorageService {
                                 PutObjectArgs.builder()
                                         .bucket(bucket)
                                         .object(storageKey)
-                                        .stream(new ByteArrayInputStream(data), data.length, -1)
+                                        .stream(new ByteArrayInputStream(data), (long) data.length, null)
                                         .contentType(contentType)
                                         .build()
                         );

@@ -10,7 +10,8 @@ import org.springframework.ai.vectorstore.VectorStore;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.test.context.ActiveProfiles;
+import org.springframework.context.annotation.Import;
+import com.docpilot.worker.support.WorkerTestcontainers;
 
 import java.util.List;
 import java.util.Map;
@@ -19,13 +20,8 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 
 @SpringBootTest(properties = {
-        "spring.datasource.url=jdbc:postgresql://localhost:5432/docpilot",
-        "spring.datasource.username=docpilot",
-        "spring.datasource.password=docpilot_secret",
-        "spring.datasource.driver-class-name=org.postgresql.Driver",
         "spring.jpa.hibernate.ddl-auto=none",
         "spring.flyway.enabled=true",
-        "spring.flyway.validate-on-migrate=false",
         "spring.ai.vectorstore.type=pgvector",
         "spring.ai.vectorstore.pgvector.initialize-schema=false",
         "spring.ai.vectorstore.pgvector.schema-validation=false",
@@ -34,7 +30,7 @@ import static org.assertj.core.api.Assertions.assertThat;
         "docpilot.analysis-consumer.enabled=false",
         "docpilot.outbox.relay.enabled=false"
 })
-@ActiveProfiles("local")
+@Import(WorkerTestcontainers.class)
 class PgVectorAnalysisIntegrationTest {
 
     @Autowired

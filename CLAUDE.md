@@ -8,7 +8,7 @@
 
 ## Commands
 - Compile: `./gradlew compileJava compileTestJava`
-- Tests (needs Docker for Testcontainers): `make up-infra` first (3 tests need the local stack, F-27), then `./gradlew test --continue`
+- Tests (only Docker needed, Testcontainers): `./gradlew test --continue`
 - Infra only: `make up-infra`; full stack: `make up-build`
 
 ## Conventions

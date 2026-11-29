@@ -39,13 +39,14 @@ Status column: ✅ fixed · ⏳ open (planned phase in brackets).
 | F-18 | Inline fully qualified class names; controller uses repository directly; not-found → 400 (`IllegalArgumentException`); duplicate routes `/api` + `/api/v1` + aliases; no pagination. | ⏳ [3]/[4] |
 | F-19 | AI: whole document sent to LLM (context overflow); no prompt-injection delimiters; email subject parsed from free text; RAG only over the same, already-summarized document; prompts unversioned; no evals or token/cost tracking; social truncation can split emoji. | ⏳ [7] |
 | F-20 | No SMTP server in Compose → email delivery always fails in Docker. X client is a stub that fabricates IDs. | ⏳ [7] |
-| F-21 | Config: unpinned images (`latest`); k8s single replica, no HPA/Ingress, plain-text secrets in git. | ⏳ [1]/[8] |
+| F-21 | Config: unpinned images (`latest`); k8s single replica, no HPA/Ingress, plain-text secrets in git. | Partly ✅ Phase 1 (infra images pinned); rest ⏳ [8] |
 | F-22 | No CI, no LICENSE file (README shows a badge), no static analysis or architecture tests. | ⏳ [8] |
-| F-23 | Spring Boot 3.3 is out of OSS support; Java 21 → 25 LTS available. | ⏳ [1] |
+| F-23 | Spring Boot 3.3 is out of OSS support; Java 21 → 25 LTS available. | ✅ Phase 1 (Java 25, Boot 4.2.0, Spring AI 2.1.0) |
 | F-24 | README/PROJECT.md describe features that do not exist (HPA, real X API, horizontal scaling). | ⏳ [9] (status noted in [../status.md](../status.md)) |
 | F-25 | Duplicates / dead code: worker `ai/Mock*` subclasses, `Document.getFileName/setFileName`, three Dockerfiles, duplicate Grafana dashboard folder, misnested worker docker-profile config. | ✅ Phase 0 |
 | F-26 | API and worker tests run on H2 while production is Postgres (dialect/feature drift, e.g. JSONB, pgvector, `SKIP LOCKED`). | ⏳ [2]/[3] |
-| F-27 | (Found 2026-11-29) `SecurityAuthenticationIntegrationTest`, `DocumentAnalysisLivePipelineIntegrationTest`, `PgVectorAnalysisIntegrationTest` silently need the local Compose stack (Postgres :5432, Redis :6379, Kafka, MinIO); they fail when it is not running. | ⏳ [1]/[2] |
+| F-27 | (Found 2026-11-29) `SecurityAuthenticationIntegrationTest`, `DocumentAnalysisLivePipelineIntegrationTest`, `PgVectorAnalysisIntegrationTest` silently need the local Compose stack (Postgres :5432, Redis :6379, Kafka, MinIO); they fail when it is not running. | ✅ Phase 1 (Testcontainers) |
+| F-28 | (Found 2026-11-29) MinIO no longer publishes `minio/minio` / `minio/mc` images; Compose, k8s and one Testcontainers test only work with a locally cached image. | ⏳ owner decision |
 
 ## Database findings (to be addressed in Phase 3)
 

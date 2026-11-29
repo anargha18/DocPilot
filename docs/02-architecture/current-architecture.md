@@ -8,7 +8,7 @@ _Describes the code as of Phase 0 (2026-11-29). The target architecture is in [A
 flowchart LR
     client[REST client / Swagger UI] -->|REST + JWT| api[docpilot-api :8080]
     api -->|upload file| minio[(MinIO :9000)]
-    api -->|JPA + outbox rows| pg[(PostgreSQL 16 + pgvector :5432)]
+    api -->|JPA + outbox rows| pg[(PostgreSQL 18 + pgvector :5432)]
     api -->|rate-limit keys, unused| redis[(Redis :6379)]
     api -->|OutboxRelay polls every 1s| kafka{{Kafka KRaft :9092}}
     kafka -->|document.uploaded / content.approved| worker[docpilot-worker :8081]

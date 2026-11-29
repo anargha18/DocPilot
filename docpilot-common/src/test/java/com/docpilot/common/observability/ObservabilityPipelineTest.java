@@ -30,7 +30,18 @@ class ObservabilityPipelineTest {
         meterRegistry = new SimpleMeterRegistry();
         docPilotMetrics = new DocPilotMetrics(meterRegistry);
 
-        Tracer tracer = io.opentelemetry.sdk.trace.SdkTracerProvider.builder().build().get("docpilot");
+        // OpenTelemetry SDK >= 1.6x hands out a no-op tracer when no span processor is registered,
+        // so register a minimal one to get real (valid) spans in this unit test.
+        io.opentelemetry.sdk.trace.SpanProcessor recordingProcessor = new io.opentelemetry.sdk.trace.SpanProcessor() {
+            @Override public void onStart(Context parentContext, io.opentelemetry.sdk.trace.ReadWriteSpan span) { }
+            @Override public boolean isStartRequired() { return true; }
+            @Override public void onEnd(io.opentelemetry.sdk.trace.ReadableSpan span) { }
+            @Override public boolean isEndRequired() { return true; }
+        };
+        Tracer tracer = io.opentelemetry.sdk.trace.SdkTracerProvider.builder()
+                .addSpanProcessor(recordingProcessor)
+                .build()
+                .get("docpilot");
         StaticListableBeanFactory beanFactory = new StaticListableBeanFactory();
         beanFactory.addBean("tracer", tracer);
 

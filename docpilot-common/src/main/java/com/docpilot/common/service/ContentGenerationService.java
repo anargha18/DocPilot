@@ -17,8 +17,8 @@ import com.docpilot.common.repository.DocumentAnalysisRepository;
 import com.docpilot.common.repository.DocumentRepository;
 import com.docpilot.common.repository.OutboxEventRepository;
 import com.docpilot.common.retry.RetryHelper;
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.client.ChatClient;
@@ -159,14 +159,14 @@ public class ContentGenerationService {
 
     @Transactional
     public Communication doGenerateContent(Document document, DocumentAnalysis analysis, CommunicationType type,
-                                           String tone, String targetPlatform) throws JsonProcessingException {
+                                           String tone, String targetPlatform) {
         return doGenerateContent(document, analysis, type, tone, targetPlatform, null);
     }
 
     @Transactional
     public Communication doGenerateContent(Document document, DocumentAnalysis analysis, CommunicationType type,
                                            String tone, String targetPlatform,
-                                           com.docpilot.common.observability.DocPilotTracer.TraceScope stageScope) throws JsonProcessingException {
+                                           com.docpilot.common.observability.DocPilotTracer.TraceScope stageScope) {
         UUID documentId = document.getId();
         String correlationId = document.getCorrelationId();
 

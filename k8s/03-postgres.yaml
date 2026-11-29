@@ -33,7 +33,7 @@ spec:
     spec:
       containers:
         - name: postgres
-          image: pgvector/pgvector:pg16
+          image: pgvector/pgvector:0.8.7-pg18
           imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 5432
@@ -55,7 +55,7 @@ spec:
             - name: init-scripts
               mountPath: /docker-entrypoint-initdb.d
             - name: postgres-storage
-              mountPath: /var/lib/postgresql/data
+              mountPath: /var/lib/postgresql
           livenessProbe:
             exec:
               command:

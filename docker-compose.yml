@@ -1,6 +1,6 @@
 services:
   postgres:
-    image: pgvector/pgvector:pg16
+    image: pgvector/pgvector:0.8.7-pg18
     container_name: docpilot-postgres
     restart: unless-stopped
     ports:
@@ -10,7 +10,8 @@ services:
       POSTGRES_USER: docpilot
       POSTGRES_PASSWORD: docpilot_secret
     volumes:
-      - postgres_data:/var/lib/postgresql/data
+      # Postgres 18 images keep data under /var/lib/postgresql/<major>; new volume name avoids reusing pg16 data
+      - postgres18_data:/var/lib/postgresql
       - ./docker/postgres/init-extensions.sql:/docker-entrypoint-initdb.d/01-init-extensions.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U docpilot -d docpilot"]
@@ -19,7 +20,7 @@ services:
       retries: 5
 
   kafka:
-    image: apache/kafka:3.8.0
+    image: apache/kafka:4.4.0
     container_name: docpilot-kafka
     restart: unless-stopped
     ports:
@@ -39,7 +40,7 @@ services:
       KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
       CLUSTER_ID: 4L622nShTZaJguQ5RKGETg
     volumes:
-      - kafka_data:/var/lib/kafka/data
+      - kafka4_data:/var/lib/kafka/data
     healthcheck:
       test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list > /dev/null 2>&1 || exit 1"]
       interval: 10s
@@ -48,7 +49,7 @@ services:
       start_period: 15s
 
   kafka-ui:
-    image: provectuslabs/kafka-ui:latest
+    image: kafbat/kafka-ui:v1.5.1
     container_name: docpilot-kafka-ui
     restart: unless-stopped
     ports:
@@ -61,7 +62,7 @@ services:
         condition: service_healthy
 
   redis:
-    image: redis:7-alpine
+    image: redis:8.12.0-alpine
     container_name: docpilot-redis
     restart: unless-stopped
     ports:
@@ -107,15 +108,13 @@ services:
       "
 
   jaeger:
-    image: jaegertracing/all-in-one:1.60.0
+    image: jaegertracing/jaeger:2.23.0
     container_name: docpilot-jaeger
     restart: unless-stopped
     ports:
       - "16686:16686"
       - "4317:4317"
       - "4318:4318"
-    environment:
-      - COLLECTOR_OTLP_ENABLED=true
 
   docpilot-api:
     build:
@@ -202,7 +201,7 @@ services:
       start_period: 30s
 
   prometheus:
-    image: prom/prometheus:v2.54.1
+    image: prom/prometheus:v3.16.0
     container_name: docpilot-prometheus
     restart: unless-stopped
     ports:
@@ -221,7 +220,7 @@ services:
       - docpilot-worker
 
   grafana:
-    image: grafana/grafana:11.2.0
+    image: grafana/grafana:13.3.2
     container_name: docpilot-grafana
     restart: unless-stopped
     ports:
@@ -240,7 +239,7 @@ services:
       - prometheus
 
 volumes:
-  postgres_data:
-  kafka_data:
+  postgres18_data:
+  kafka4_data:
   redis_data:
   minio_data:

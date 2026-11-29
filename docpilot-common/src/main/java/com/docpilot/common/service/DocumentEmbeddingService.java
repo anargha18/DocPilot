@@ -22,7 +22,7 @@ public class DocumentEmbeddingService {
     private final VectorStore vectorStore;
     private final RetryHelper retryHelper;
     private final org.springframework.beans.factory.ObjectProvider<com.docpilot.common.observability.DocPilotTracer> tracerProvider;
-    private final TokenTextSplitter tokenTextSplitter = new TokenTextSplitter();
+    private final TokenTextSplitter tokenTextSplitter = TokenTextSplitter.builder().build();
 
     public List<Document> chunkAndEmbed(UUID documentId, String filename, String text) {
         if (text == null || text.isBlank()) {

@@ -1,6 +1,6 @@
 # Database Schema (as-is)
 
-_PostgreSQL 16 + pgvector. Source of truth: Flyway migrations in `docpilot-common/src/main/resources/db/migration` (V1–V6). Describes the schema as of Phase 0 (2026-11-29). Planned redesign: see the database section of the [architecture review](../review/2026-11-22-architecture-review.md#database-findings-to-be-addressed-in-phase-3)._
+_PostgreSQL 18 + pgvector 0.8. Source of truth: Flyway migrations in `docpilot-common/src/main/resources/db/migration` (V1–V6). Describes the schema as of Phase 0 (2026-11-29). Planned redesign: see the database section of the [architecture review](../review/2026-11-22-architecture-review.md#database-findings-to-be-addressed-in-phase-3)._
 
 ## Entity relationship diagram
 

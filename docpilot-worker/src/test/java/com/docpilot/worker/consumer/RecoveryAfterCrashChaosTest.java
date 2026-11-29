@@ -22,7 +22,7 @@ import com.docpilot.common.repository.ProcessedEventRepository;
 import com.docpilot.common.service.DocumentEmbeddingService;
 import com.docpilot.common.storage.StorageService;
 import com.docpilot.worker.service.DocumentAnalysisService;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.common.header.internals.RecordHeader;
 import org.junit.jupiter.api.DisplayName;

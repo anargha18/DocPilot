@@ -1,7 +1,7 @@
 # Multi-stage Dockerfile for DocPilot services (docpilot-api, docpilot-worker)
 ARG APP_MODULE=docpilot-api
 
-FROM eclipse-temurin:21-jdk-alpine AS builder
+FROM eclipse-temurin:25.0.5.1_2-jdk-alpine-3.24 AS builder
 WORKDIR /workspace
 
 # Install build dependencies
@@ -27,7 +27,7 @@ ARG APP_MODULE=docpilot-api
 RUN ./gradlew :${APP_MODULE}:bootJar --no-daemon -x test
 
 # Runtime base stage (small Alpine JRE footprint)
-FROM eclipse-temurin:21-jre-alpine AS runtime
+FROM eclipse-temurin:25.0.5.1_2-jre-alpine-3.24 AS runtime
 RUN apk add --no-cache curl \
     && addgroup -S docpilot && adduser -S docpilot -G docpilot \
     && mkdir -p /app/logs \
