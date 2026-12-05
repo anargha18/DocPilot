@@ -7,7 +7,7 @@
 
 | | |
 |---|---|
-| **Last completed phase** | Phase 5 — Security: users, JWT access + rotating refresh tokens, ownership, rate limits, upload validation, CORS, secrets out of git (2026-12-06). **Not committed:** Phase 4 is staged in the index, Phase 5 is unstaged on top; waiting for owner review. |
+| **Last completed phase** | Phase 5 — Security: users, JWT access + rotating refresh tokens, ownership, rate limits, upload validation, CORS, secrets out of git (2026-12-06). Committed as `4d9deca` (Phase 4: `9858337`). |
 | **Next phase** | Phase 6 — Frontend (React + Vite in `web/`). **Waiting for owner approval.** |
 | **Open owner decision** | None |
 | **Branch** | `redesign` (one commit per phase; `main` untouched) |
@@ -35,8 +35,8 @@
 | 1 | Platform upgrade: Java 25 LTS, Spring Boot 4.2, Spring AI 2.1, Jackson 3, Gradle 9.9, Kafka 4.4 / Postgres 18 images, pinned image tags; hermetic tests (F-27) | ✅ Done 2026-11-29 |
 | 2 | Critical correctness fixes F-01, F-02, F-04, F-06–F-10, F-12; S3 storage (F-28); Spring Framework 7 retry; end-to-end smoke test | ✅ Done 2026-11-29 |
 | 3 | Domain + database redesign (separate document/communication state machines, rich domain model, new tables, migrations V8+); move remaining H2 tests to Postgres (F-26) | ✅ Done 2026-12-05 |
-| 4 | Async content generation + Server-Sent Events, module restructure (`apps/`, `libs/`), replace hand-written tracing with Micrometer Observation | ✅ Done 2026-12-05 (uncommitted) |
-| 5 | Security: `users` table, JWT access + refresh, ownership checks, rate limiting wired in, upload validation, CORS, secrets out of git | ✅ Done 2026-12-06 (uncommitted) |
+| 4 | Async content generation + Server-Sent Events, module restructure (`apps/`, `libs/`), replace hand-written tracing with Micrometer Observation | ✅ Done 2026-12-05 (`9858337`) |
+| 5 | Security: `users` table, JWT access + refresh, ownership checks, rate limiting wired in, upload validation, CORS, secrets out of git | ✅ Done 2026-12-06 (`4d9deca`) |
 | 6 | Frontend: React + Vite app in `web/` | ⏳ Next (needs approval) |
 | 7 | AI: structured outputs, prompt versioning, large-document handling, citations, evaluation harness; Mailpit in Compose; X client real or labelled simulator | Pending |
 | 8 | CI (GitHub Actions), Helm/Kustomize overlays, KEDA autoscaling on Kafka lag | Pending |
@@ -293,7 +293,6 @@ Owner approved the phase ("start phase 5"). Design: [ADR-0009](adr/0009-security
 - Tests are hermetic (only Docker is needed). Long unattended runs: `caffeinate -i ./gradlew test --continue`.
 - End-to-end check: `docker compose up -d --build --wait && scripts/smoke-test.sh`.
 - Phase 6 notes (frontend): log in with email; keep the access token in memory, call `POST /api/v1/auth/refresh` (cookie, `credentials: 'include'`) on 401 and never refresh in parallel (a concurrent refresh counts as reuse and ends the session). The cookie path is `/api/v1/auth`; the Vite dev server origin `http://localhost:5173` is the default CORS origin. SSE needs a fetch-based client to send the `Authorization` header (no token in URLs). SSE subscriptions are per API instance (in memory).
-- Phase 5 is not committed; Phase 4 is staged in the index and Phase 5 is unstaged on top. Commit Phase 4 from the index first, then stage Phase 5.
 - Secrets: `.env` (from `scripts/init-env.sh`) is required for Compose, `make run-*` and the `local` profile. Existing Postgres/RustFS volumes keep the passwords they were created with (`docpilot_secret` / `docpilot_storage_secret`): set those in `.env` or `docker compose down -v`. Secrets committed before Phase 5 stay in git history.
 - Test profiles add `classpath:db/testdata` to `spring.flyway.locations` (fixture owner `…0f1` via `afterMigrate.sql`); a new test context that overrides Flyway locations needs it too.
 - API test contexts still try to reach Kafka at startup (consider `spring.kafka.admin.auto-create=false` in test profiles).
