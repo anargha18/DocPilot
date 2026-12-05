@@ -18,13 +18,16 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Import;
 import org.springframework.mock.web.MockMultipartFile;
-import org.springframework.security.test.context.support.WithMockUser;
+import com.docpilot.api.testsupport.TestUsers;
+import com.docpilot.api.testsupport.WithDocPilotUser;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 
+import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
 
+import static com.docpilot.api.testsupport.TestUsers.me;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
@@ -34,7 +37,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @SpringBootTest
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
-@WithMockUser(username = "testuser", roles = {"USER", "ADMIN"})
+@WithDocPilotUser
 @Import({PostgresTestDatabase.class, S3TestContainer.class})
 class DocumentControllerTest {
 
@@ -72,7 +75,7 @@ class DocumentControllerTest {
 
         List<AuditEvent> trail = auditEventRepository.findByDocumentIdOrderByIdAsc(doc.getId());
         assertThat(trail).extracting(AuditEvent::getAction).containsExactly(AuditAction.DOCUMENT_UPLOADED);
-        assertThat(trail.get(0).getActor()).isEqualTo("testuser");
+        assertThat(trail.get(0).getActor()).isEqualTo(TestUsers.DEFAULT_EMAIL);
 
         List<OutboxEvent> outboxEvents = outboxEventRepository.findByAggregateTypeAndAggregateId("DOCUMENT", doc.getId().toString());
         assertThat(outboxEvents).hasSize(1);
@@ -84,7 +87,7 @@ class DocumentControllerTest {
         mockMvc.perform(get("/api/v1/documents/{id}/activities", doc.getId()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$[0].action").value("DOCUMENT_UPLOADED"))
-                .andExpect(jsonPath("$[0].actor").value("testuser"))
+                .andExpect(jsonPath("$[0].actor").value(TestUsers.DEFAULT_EMAIL))
                 .andExpect(jsonPath("$[0].details.filename").value("quarterly-report.pdf"));
     }
 
@@ -110,5 +113,43 @@ class DocumentControllerTest {
         mockMvc.perform(get("/api/v1/documents/{id}", unknown)).andExpect(status().isNotFound());
         mockMvc.perform(get("/api/v1/documents/{id}/activities", unknown)).andExpect(status().isNotFound());
         mockMvc.perform(get("/api/v1/documents/{id}/communications", unknown)).andExpect(status().isNotFound());
+    }
+
+    @Test
+    @DisplayName("F-11: a file whose content is not a document is rejected with 415 and nothing is stored")
+    void disguisedExecutableIsRejected() throws Exception {
+        byte[] exe = new byte[512];
+        exe[0] = 'M';
+        exe[1] = 'Z';
+        long before = documentRepository.count();
+
+        mockMvc.perform(multipart("/api/v1/documents")
+                        .file(new MockMultipartFile("file", "invoice.pdf", "application/pdf", exe)))
+                .andExpect(status().isUnsupportedMediaType())
+                .andExpect(jsonPath("$.status").value(415));
+
+        assertThat(documentRepository.count()).isEqualTo(before);
+    }
+
+    @Test
+    @DisplayName("F-11: files over the 10 MB limit are rejected with 413")
+    void oversizedFileIsRejected() throws Exception {
+        byte[] big = new byte[10 * 1024 * 1024 + 1];
+        Arrays.fill(big, (byte) 'a');
+
+        mockMvc.perform(multipart("/api/v1/documents").file(new MockMultipartFile("file", "big.txt", "text/plain", big)))
+                .andExpect(status().isPayloadTooLarge());
+    }
+
+    @Test
+    @DisplayName("F-11: the stored type is the detected one and the name is stripped of path segments")
+    void detectedTypeAndSafeName() throws Exception {
+        mockMvc.perform(multipart("/api/v1/documents")
+                        .file(new MockMultipartFile("file", "../../secret/notes.pdf", "application/pdf",
+                                "plain text pretending to be a PDF".getBytes())))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.filename").value("notes.pdf"))
+                .andExpect(jsonPath("$.contentType").value("text/plain"))
+                .andExpect(jsonPath("$.storageKey").doesNotExist());
     }
 }

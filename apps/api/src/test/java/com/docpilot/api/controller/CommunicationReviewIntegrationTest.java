@@ -29,7 +29,8 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
-import org.springframework.security.test.context.support.WithMockUser;
+import com.docpilot.api.testsupport.TestUsers;
+import com.docpilot.api.testsupport.WithDocPilotUser;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -38,6 +39,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import java.util.List;
 import java.util.Map;
 
+import static com.docpilot.api.testsupport.TestUsers.me;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.hamcrest.Matchers.containsString;
@@ -50,7 +52,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @SpringBootTest
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
-@WithMockUser(username = "testuser", roles = {"USER"})
+@WithDocPilotUser
 @Import(PostgresTestDatabase.class)
 class CommunicationReviewIntegrationTest {
 
@@ -84,7 +86,7 @@ class CommunicationReviewIntegrationTest {
     /** A READY document with its analysis, a generated draft and the audit trail the pipeline would have written. */
     private Communication createDraft(CommunicationType type) {
         return new TransactionTemplate(transactionManager).execute(status -> {
-            Document document = documentRepository.save(DomainFixtures.readyDocument("q3-financial-report.pdf"));
+            Document document = documentRepository.save(DomainFixtures.readyDocument(me(), "q3-financial-report.pdf"));
             DocumentAnalysis analysis = DocumentAnalysis.of(document);
             analysis.update("Company achieved $50M gross revenue in Q3, up 22% YoY.",
                     "Q3 Financial performance summary with gross revenue $50M.", "FINANCIAL", "[]", null);
@@ -179,7 +181,7 @@ class CommunicationReviewIntegrationTest {
         assertThat(auditEventRepository.findByDocumentIdOrderByIdAsc(comm.getDocumentId()))
                 .filteredOn(e -> e.getAction() == AuditAction.COMMUNICATION_APPROVED)
                 .singleElement()
-                .satisfies(e -> assertThat(e.getActor()).isEqualTo("testuser"));
+                .satisfies(e -> assertThat(e.getActor()).isEqualTo(TestUsers.DEFAULT_EMAIL));
 
         List<OutboxEvent> outboxEvents = outboxEventRepository.findByAggregateTypeAndAggregateId("COMMUNICATION", comm.getId().toString());
         assertThat(outboxEvents).anyMatch(e -> KafkaTopics.COMMUNICATION_APPROVED.equals(e.getEventType())
@@ -269,7 +271,7 @@ class CommunicationReviewIntegrationTest {
                 .andExpect(jsonPath("$[3].action").value("COMMUNICATION_EDITED"))
                 .andExpect(jsonPath("$[3].entityType").value("COMMUNICATION"))
                 .andExpect(jsonPath("$[3].entityId").value(comm.getId().toString()))
-                .andExpect(jsonPath("$[3].actor").value("testuser"))
+                .andExpect(jsonPath("$[3].actor").value(TestUsers.DEFAULT_EMAIL))
                 .andExpect(jsonPath("$[4].action").value("COMMUNICATION_APPROVED"));
     }
 }

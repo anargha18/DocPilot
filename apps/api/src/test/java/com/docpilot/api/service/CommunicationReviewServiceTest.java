@@ -64,23 +64,23 @@ class CommunicationReviewServiceTest {
 
     private Communication stored(Communication communication) {
         DomainFixtures.withId(communication);
-        when(communicationRepository.findByIdWithDocument(communication.getId())).thenReturn(Optional.of(communication));
+        when(communicationRepository.findByIdAndOwner(communication.getId(), DomainFixtures.FIXTURE_OWNER_ID)).thenReturn(Optional.of(communication));
         return communication;
     }
 
     @Test
     @DisplayName("editCommunication rejects a null id, blank content and unknown communications")
     void editCommunication_Validation() {
-        assertThatThrownBy(() -> reviewService.editCommunication(null, "content"))
+        assertThatThrownBy(() -> reviewService.editCommunication(DomainFixtures.FIXTURE_OWNER_ID, null, "content"))
                 .isInstanceOf(IllegalArgumentException.class);
 
         Communication comm = stored(DomainFixtures.emailDraft(document));
-        assertThatThrownBy(() -> reviewService.editCommunication(comm.getId(), "   "))
+        assertThatThrownBy(() -> reviewService.editCommunication(DomainFixtures.FIXTURE_OWNER_ID, comm.getId(), "   "))
                 .isInstanceOf(IllegalArgumentException.class);
 
         UUID unknown = UUID.randomUUID();
-        when(communicationRepository.findByIdWithDocument(unknown)).thenReturn(Optional.empty());
-        assertThatThrownBy(() -> reviewService.editCommunication(unknown, "content"))
+        when(communicationRepository.findByIdAndOwner(unknown, DomainFixtures.FIXTURE_OWNER_ID)).thenReturn(Optional.empty());
+        assertThatThrownBy(() -> reviewService.editCommunication(DomainFixtures.FIXTURE_OWNER_ID, unknown, "content"))
                 .isInstanceOf(NotFoundException.class);
     }
 
@@ -88,9 +88,9 @@ class CommunicationReviewServiceTest {
     @DisplayName("editCommunication enforces exactly one edit round")
     void editCommunication_EnforcesSingleEditRound() {
         Communication comm = stored(DomainFixtures.emailDraft(document));
-        reviewService.editCommunication(comm.getId(), "First edit");
+        reviewService.editCommunication(DomainFixtures.FIXTURE_OWNER_ID, comm.getId(), "First edit");
 
-        assertThatThrownBy(() -> reviewService.editCommunication(comm.getId(), "Second edit attempt"))
+        assertThatThrownBy(() -> reviewService.editCommunication(DomainFixtures.FIXTURE_OWNER_ID, comm.getId(), "Second edit attempt"))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("Only exactly one edit round is permitted");
     }
@@ -100,7 +100,7 @@ class CommunicationReviewServiceTest {
     void editCommunication_EnforcesSocialMediaCharacterLimit() {
         Communication comm = stored(DomainFixtures.socialDraft(document));
 
-        assertThatThrownBy(() -> reviewService.editCommunication(comm.getId(), "A".repeat(281)))
+        assertThatThrownBy(() -> reviewService.editCommunication(DomainFixtures.FIXTURE_OWNER_ID, comm.getId(), "A".repeat(281)))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("exceeds the maximum limit of 280 characters");
         verify(communicationRepository, never()).save(any());
@@ -111,7 +111,7 @@ class CommunicationReviewServiceTest {
     void editCommunication_ValidEdit_Success() {
         Communication comm = stored(DomainFixtures.emailDraft(document));
 
-        Communication updated = reviewService.editCommunication(comm.getId(), "Subject: Revised subject\n\nRevised body");
+        Communication updated = reviewService.editCommunication(DomainFixtures.FIXTURE_OWNER_ID, comm.getId(), "Subject: Revised subject\n\nRevised body");
 
         assertThat(updated.getStatus()).isEqualTo(CommunicationStatus.DRAFT);
         assertThat(updated.getSubject()).isEqualTo("Revised subject");
@@ -126,7 +126,7 @@ class CommunicationReviewServiceTest {
     void editCommunication_ExplicitSubject() {
         Communication comm = stored(DomainFixtures.emailDraft(document));
 
-        Communication updated = reviewService.editCommunication(comm.getId(), "New subject", "New body");
+        Communication updated = reviewService.editCommunication(DomainFixtures.FIXTURE_OWNER_ID, comm.getId(), "New subject", "New body");
 
         assertThat(updated.getSubject()).isEqualTo("New subject");
         assertThat(updated.getBody()).isEqualTo("New body");
@@ -138,10 +138,11 @@ class CommunicationReviewServiceTest {
     void approveCommunication_Success() {
         Communication comm = stored(DomainFixtures.emailDraft(document));
 
-        Communication approved = reviewService.approveCommunication(comm.getId());
+        Communication approved = reviewService.approveCommunication(DomainFixtures.FIXTURE_OWNER_ID, comm.getId());
 
         assertThat(approved.getStatus()).isEqualTo(CommunicationStatus.APPROVED);
         assertThat(approved.getApprovedAt()).isNotNull();
+        assertThat(approved.getApprovedBy()).isEqualTo(DomainFixtures.FIXTURE_OWNER_ID);
         assertThat(document.getStatus()).as("approval never changes the document").isEqualTo(DocumentStatus.READY);
         verify(auditTrail).communication(eq(approved), eq(AuditAction.COMMUNICATION_APPROVED), anyString(), anyMap());
 
@@ -159,7 +160,7 @@ class CommunicationReviewServiceTest {
     void approveCommunication_AlreadyApproved_ThrowsException() {
         Communication comm = stored(DomainFixtures.approved(DomainFixtures.emailDraft(document)));
 
-        assertThatThrownBy(() -> reviewService.approveCommunication(comm.getId()))
+        assertThatThrownBy(() -> reviewService.approveCommunication(DomainFixtures.FIXTURE_OWNER_ID, comm.getId()))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("has already been approved");
         verifyNoInteractions(outboxWriter);
@@ -170,7 +171,7 @@ class CommunicationReviewServiceTest {
     void rejectCommunication_Success() {
         Communication comm = stored(DomainFixtures.socialDraft(document));
 
-        Communication rejected = reviewService.rejectCommunication(comm.getId());
+        Communication rejected = reviewService.rejectCommunication(DomainFixtures.FIXTURE_OWNER_ID, comm.getId());
 
         assertThat(rejected.getStatus()).isEqualTo(CommunicationStatus.REJECTED);
         assertThat(document.getStatus()).isEqualTo(DocumentStatus.READY);
@@ -183,7 +184,7 @@ class CommunicationReviewServiceTest {
     void rejectCommunication_Approved_Throws() {
         Communication comm = stored(DomainFixtures.approved(DomainFixtures.emailDraft(document)));
 
-        assertThatThrownBy(() -> reviewService.rejectCommunication(comm.getId()))
+        assertThatThrownBy(() -> reviewService.rejectCommunication(DomainFixtures.FIXTURE_OWNER_ID, comm.getId()))
                 .isInstanceOf(InvalidStateTransitionException.class);
     }
 }

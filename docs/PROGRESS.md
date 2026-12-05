@@ -7,8 +7,8 @@
 
 | | |
 |---|---|
-| **Last completed phase** | Phase 4 — Async generation + SSE, module restructure, Micrometer Observation (2026-12-05; not committed yet, waiting for owner review) |
-| **Next phase** | Phase 5 — Security (users table, JWT access + refresh, ownership checks, rate limiting, upload validation, CORS, secrets). **Waiting for owner approval.** |
+| **Last completed phase** | Phase 5 — Security: users, JWT access + rotating refresh tokens, ownership, rate limits, upload validation, CORS, secrets out of git (2026-12-06). **Not committed:** Phase 4 is staged in the index, Phase 5 is unstaged on top; waiting for owner review. |
+| **Next phase** | Phase 6 — Frontend (React + Vite in `web/`). **Waiting for owner approval.** |
 | **Open owner decision** | None |
 | **Branch** | `redesign` (one commit per phase; `main` untouched) |
 | **Findings list** | [review/2026-11-22-architecture-review.md](review/2026-11-22-architecture-review.md) (IDs `F-xx`, referenced below) |
@@ -23,6 +23,7 @@
 | LLM provider | Stay on OpenAI (through Spring AI) | [ADR-0004](adr/0004-llm-provider-openai.md) |
 | Spring Boot 4 | Upgrade **early** (Phase 1, before the redesign) | [ADR-0005](adr/0005-upgrade-spring-boot-4-early.md) |
 | Object storage (F-28) | AWS SDK v2 S3 client; RustFS locally (option 1) | [ADR-0006](adr/0006-object-storage-s3-api.md) |
+| Phase 5 design (2026-12-06) | Spring Security resource server (HS256), opaque rotating refresh token in an HttpOnly cookie with reuse detection, owner-only access with 404 (admins included), Redis rate limits failing open, Tika upload sniffing, management port, `.env` + kustomize `secretGenerator` (owner approved the phase; details chosen in the phase) | [ADR-0009](adr/0009-security-tokens-ownership-limits.md) |
 | Phase 4 design (2026-12-05) | Async generation (202) + SSE, ADR-0001 topic names, library modules + ArchUnit, API-only Flyway, Micrometer Observation (owner approved the phase; details chosen in the phase) | [ADR-0008](adr/0008-async-generation-sse-modules-observation.md) |
 | Phase 3 design (2026-12-05) | Separate document/communication lifecycles, rich domain model, schema V8 (owner approved the phase; details chosen in the phase) | [ADR-0007](adr/0007-separate-lifecycles-rich-domain-model.md) |
 
@@ -35,8 +36,8 @@
 | 2 | Critical correctness fixes F-01, F-02, F-04, F-06–F-10, F-12; S3 storage (F-28); Spring Framework 7 retry; end-to-end smoke test | ✅ Done 2026-11-29 |
 | 3 | Domain + database redesign (separate document/communication state machines, rich domain model, new tables, migrations V8+); move remaining H2 tests to Postgres (F-26) | ✅ Done 2026-12-05 |
 | 4 | Async content generation + Server-Sent Events, module restructure (`apps/`, `libs/`), replace hand-written tracing with Micrometer Observation | ✅ Done 2026-12-05 (uncommitted) |
-| 5 | Security: `users` table, JWT access + refresh, ownership checks, rate limiting wired in, upload validation, CORS, secrets out of git | ⏳ Next (needs approval) |
-| 6 | Frontend: React + Vite app in `web/` | Pending |
+| 5 | Security: `users` table, JWT access + refresh, ownership checks, rate limiting wired in, upload validation, CORS, secrets out of git | ✅ Done 2026-12-06 (uncommitted) |
+| 6 | Frontend: React + Vite app in `web/` | ⏳ Next (needs approval) |
 | 7 | AI: structured outputs, prompt versioning, large-document handling, citations, evaluation harness; Mailpit in Compose; X client real or labelled simulator | Pending |
 | 8 | CI (GitHub Actions), Helm/Kustomize overlays, KEDA autoscaling on Kafka lag | Pending |
 | 9 | Final documentation sync + interview guide | Pending |
@@ -255,12 +256,48 @@ Owner approved the phase ("start phase 4"). Design: [ADR-0008](adr/0008-async-ge
 - End-to-end on the Compose stack (`docker compose up -d --build --wait`, images built this time, so the Phase 3 build path is covered too): Flyway (API only) applied V9 to the existing Phase 3 database; the worker logged no Flyway activity. `scripts/smoke-test.sh` → **22 passed, 0 failed** (async generation, single edit + 409, pagination, SSE stream with requested/generated/approved/delivered/failed events, audit trail with actors). Email FAILED as expected (no SMTP in Compose, F-20).
 - Jaeger: one trace runs from `http post /api/v1/communications/{id}/approve` (API) through `outbox publish communication.approved` (worker relay), the Kafka send, `stage delivery`, `x_api post_tweet`, `outbox publish communication.delivered`, to the API's SSE consumer. After filtering scheduled runs: 53 worker traces in 3 minutes (≈360 before), no export errors.
 
+### 2026-12-06 — Phase 5: security
+Owner approved the phase ("start phase 5"). Design: [ADR-0009](adr/0009-security-tokens-ownership-limits.md). Overview + threat model: [07-security/README.md](07-security/README.md). Fixes **F-11**.
+
+**Accounts and tokens**
+- Migration **V10**: `users` (normalised unique email, BCrypt hash, role USER/ADMIN, enabled), `refresh_tokens` (SHA-256 hash, family, expiry, absolute session end, revocation reason), `documents.owner_id` NOT NULL FK (existing rows → disabled placeholder `legacy-owner@docpilot.invalid`, created only if documents exist), `communications.approved_by`, `audit_events.actor_id`.
+- Domain: `User`, `UserRole`, `RefreshToken` (start/rotate/revoke), `Document.ownerId`, `Communication.approve(when, approver)`, `AuditEvent.actorId`.
+- jjwt + hand-written `JwtAuthenticationFilter`/`JwtService` replaced by Spring Security's OAuth2 resource server (`JwtConfiguration`: Nimbus HS256 encoder/decoder, issuer + audience validators, `roles` claim → authorities). In-memory users and `DOCPILOT_DEFAULT_USER_*`/`DOCPILOT_ADMIN_*` removed.
+- `AuthService` + `AuthController`: `register` (201), `login` (email), `refresh` (cookie; rotation, reuse revokes the family, 401 clears the cookie), `logout` (204), `me`. `RefreshTokenService` locks the token row, never throws inside the transaction (so a family revocation commits), purges ended sessions daily. `BootstrapAdminInitializer` creates the first admin from env. `PasswordPolicy` 12 chars..72 bytes. Metrics `docpilot.auth.{registrations,logins,refreshes}`.
+
+**Authorization**
+- `AuthenticatedUser` controller parameter (argument resolver); services take `ownerId` and use owner-scoped repository methods (`findByIdAndOwnerId`, `findByOwnerId`, `CommunicationRepository.findByIdAndOwner`); foreign → 404. Admins: only `/api/v1/admin/**` and actuator.
+- `SecurityConfig`: stateless, JSON 401/403, public auth endpoints, default deny, management-port-aware actuator rules. `AuditTrail` records email + user id.
+- ArchUnit: no `SecurityContextHolder` in controllers/services; services must not call unscoped `findById`/`findByIdWithDocument`.
+
+**Rate limits, uploads, HTTP**
+- `ratelimit/`: `RedisRateLimiter` (Lua fixed window, fail open with back-off), `RateLimitFilter` after bearer auth (auth per IP, upload/generation/api per user), login per email in `AuthService`; 429 + `Retry-After`. Old unused `DistributedRateLimiter` deleted.
+- `upload/UploadValidator`: Tika content detection (PDF, text, DOCX), 10 MB (413), other types 415, filename sanitising; `DocumentResponse` no longer exposes `storageKey`.
+- CORS from `DOCPILOT_CORS_ALLOWED_ORIGINS` (no wildcards); `GlobalExceptionHandler`: generic 500, 400 for malformed bodies/ids, 401/413/415/429; `server.error.include-*: never`.
+- Actuator on management port 8090 (Compose 127.0.0.1 only, k8s ClusterIP `docpilot-api-management`, Prometheus target updated).
+
+**Secrets out of git**
+- No secret defaults in any yml. `.env.example` + `scripts/init-env.sh` (random values, mode 600, never overwrites); Compose uses `${VAR:?...}`; `local` profile imports `.env`; Makefile targets depend on `.env`; Grafana admin password from env.
+- k8s: `02-secret.yaml` deleted; kustomize `secretGenerator` from ignored `k8s/secrets.env` (`secrets.env.example`); default-user config removed.
+
+**Tests**: new `UserTest`, `RefreshTokenTest`, `UserAndRefreshTokenRepositoryTest`, `V10MigrationTest` (migrates a V9 database with a document → legacy owner), `AuthenticationIntegrationTest`, `OwnershipIntegrationTest` (every endpoint as another user and as admin → 404), `BootstrapAdminInitializerTest`, `RateLimitIntegrationTest` + `RedisRateLimiterTest` (Redis container), `UploadValidatorTest`, upload 413/415 in `DocumentControllerTest`. `@WithDocPilotUser` creates a real user + `JwtAuthenticationToken`. Test databases get a fixture owner via the Flyway `afterMigrate` callback in `classpath:db/testdata` (persistence test fixtures). Old JWT/rate-limiter tests deleted with their classes.
+- `scripts/smoke-test.sh`: register two users, email login, HttpOnly cookie, `/auth/me`, refresh rotation + reuse → session revoked, 401 without token, disguised upload 415, user B 404 on A's document/communications/approve and empty list, audit actors are emails, USER 403 / bootstrap ADMIN 200 on the admin API, logout, metrics not public on 8080.
+
+#### Test results (Phase 5)
+- Full suite: **215 / 215 passing** (domain 40, observability 6, persistence 15, messaging 18, storage 5, api 70, worker 61).
+- End-to-end on the Compose stack (`scripts/init-env.sh`, then `docker compose up -d --build --wait`; `.env` set to the existing volumes' old Postgres/RustFS passwords): Flyway applied **V10 to the existing Phase 4 database**: its 7 documents now belong to the disabled `legacy-owner@docpilot.invalid`; bootstrap admin created. `scripts/smoke-test.sh` → **41 passed, 0 failed**. Email FAILED as expected (no SMTP, F-20). Prometheus scrapes the API on `docpilot-api:8090` (target up); 8090 is published on 127.0.0.1 only; the application port serves no actuator endpoints.
+
 ## Notes for the next session
 - Local default JDK is 17; Gradle auto-provisions JDK 25 through the foojay toolchain resolver. The Gradle daemon itself still runs on JDK 17 (fine for Gradle 9.9).
 - All tests run on PostgreSQL. Spring tests in api/worker must `@Import(PostgresTestDatabase.class)` (or `WorkerTestcontainers`); there is no datasource in the test profiles, so a missing import fails fast.
 - Tests are hermetic (only Docker is needed). Long unattended runs: `caffeinate -i ./gradlew test --continue`.
 - End-to-end check: `docker compose up -d --build --wait && scripts/smoke-test.sh`.
-- Phase 5 notes: browsers' `EventSource` cannot send the JWT header; the frontend needs a fetch-based SSE client or a short-lived stream token. SSE subscriptions are per API instance (in memory); every instance receives every status event. API test contexts still try to reach Kafka at startup (consider `spring.kafka.admin.auto-create=false` in test profiles).
+- Phase 6 notes (frontend): log in with email; keep the access token in memory, call `POST /api/v1/auth/refresh` (cookie, `credentials: 'include'`) on 401 and never refresh in parallel (a concurrent refresh counts as reuse and ends the session). The cookie path is `/api/v1/auth`; the Vite dev server origin `http://localhost:5173` is the default CORS origin. SSE needs a fetch-based client to send the `Authorization` header (no token in URLs). SSE subscriptions are per API instance (in memory).
+- Phase 5 is not committed; Phase 4 is staged in the index and Phase 5 is unstaged on top. Commit Phase 4 from the index first, then stage Phase 5.
+- Secrets: `.env` (from `scripts/init-env.sh`) is required for Compose, `make run-*` and the `local` profile. Existing Postgres/RustFS volumes keep the passwords they were created with (`docpilot_secret` / `docpilot_storage_secret`): set those in `.env` or `docker compose down -v`. Secrets committed before Phase 5 stay in git history.
+- Test profiles add `classpath:db/testdata` to `spring.flyway.locations` (fixture owner `…0f1` via `afterMigrate.sql`); a new test context that overrides Flyway locations needs it too.
+- API test contexts still try to reach Kafka at startup (consider `spring.kafka.admin.auto-create=false` in test profiles).
+- Phase 8: `X-Forwarded-For` / forwarded headers for the rate limiter's client IP behind the Ingress; external secret store for k8s.
 - Before deploying Phase 4 over an existing Kafka: drain/replay the old DLQ topics (`content.approved.dlq`, ...); replays target topic names nothing consumes any more.
 - Flyway's on/off condition is evaluated before `DynamicPropertyRegistrar` beans run: enable it in the test profile or `@SpringBootTest(properties=...)`, not in a registrar.
 - Spring Data derived queries on `Communication` must use `Document_Id` (e.g. `findByDocument_IdAndType`) because `Communication.getDocumentId()` exists.

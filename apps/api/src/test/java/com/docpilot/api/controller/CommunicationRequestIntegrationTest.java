@@ -24,7 +24,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
-import org.springframework.security.test.context.support.WithMockUser;
+import com.docpilot.api.testsupport.WithDocPilotUser;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
@@ -34,6 +34,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import java.util.List;
 import java.util.UUID;
 
+import static com.docpilot.api.testsupport.TestUsers.me;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.containsString;
@@ -48,7 +49,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @SpringBootTest
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
-@WithMockUser(username = "testuser", roles = {"USER"})
+@WithDocPilotUser
 @Import(PostgresTestDatabase.class)
 class CommunicationRequestIntegrationTest {
 
@@ -79,7 +80,7 @@ class CommunicationRequestIntegrationTest {
     @Test
     @DisplayName("POST returns 202 with a REQUESTED communication, audits it and queues communication.requested; no AI call")
     void requestIsAcceptedAndQueued() throws Exception {
-        Document doc = documentRepository.save(DomainFixtures.readyDocument("launch.txt"));
+        Document doc = documentRepository.save(DomainFixtures.readyDocument(me(), "launch.txt"));
 
         String body = mockMvc.perform(post("/api/v1/documents/" + doc.getId() + "/communications")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -108,7 +109,7 @@ class CommunicationRequestIntegrationTest {
     @Test
     @DisplayName("Requests for an unfinished document are rejected with 409, unknown documents with 404, no type with 400")
     void invalidRequests() throws Exception {
-        Document processing = documentRepository.save(DomainFixtures.processingDocument());
+        Document processing = documentRepository.save(DomainFixtures.processingDocument(me()));
         mockMvc.perform(post("/api/v1/documents/" + processing.getId() + "/communications")
                         .contentType(MediaType.APPLICATION_JSON).content("{\"type\": \"EMAIL\"}"))
                 .andExpect(status().isConflict());
@@ -124,7 +125,7 @@ class CommunicationRequestIntegrationTest {
     @Test
     @DisplayName("POST /retry requests generation again only after it failed for good")
     void retryAfterGenerationFailure() throws Exception {
-        Document doc = documentRepository.save(DomainFixtures.readyDocument());
+        Document doc = documentRepository.save(DomainFixtures.readyDocument(me()));
         Communication failed = new TransactionTemplate(transactionManager).execute(status -> {
             Communication c = Communication.request(doc, CommunicationType.SOCIAL, null, null, null);
             c.startGeneration();
@@ -144,8 +145,8 @@ class CommunicationRequestIntegrationTest {
     @Test
     @DisplayName("SSE: the stream starts with a snapshot and forwards status events of that document only")
     void eventStreamForwardsStatusChanges() throws Exception {
-        Document doc = documentRepository.save(DomainFixtures.readyDocument("stream.txt"));
-        Document other = documentRepository.save(DomainFixtures.readyDocument("other.txt"));
+        Document doc = documentRepository.save(DomainFixtures.readyDocument(me(), "stream.txt"));
+        Document other = documentRepository.save(DomainFixtures.readyDocument(me(), "other.txt"));
 
         MvcResult stream = mockMvc.perform(get("/api/v1/documents/" + doc.getId() + "/events")
                         .accept(MediaType.TEXT_EVENT_STREAM))

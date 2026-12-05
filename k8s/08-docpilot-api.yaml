@@ -26,6 +26,8 @@ spec:
           ports:
             - containerPort: 8080
               name: http
+            - containerPort: 8090
+              name: management
           envFrom:
             - configMapRef:
                 name: docpilot-config
@@ -34,7 +36,7 @@ spec:
           livenessProbe:
             httpGet:
               path: /actuator/health/liveness
-              port: 8080
+              port: management
             initialDelaySeconds: 30
             periodSeconds: 10
             timeoutSeconds: 5
@@ -42,7 +44,7 @@ spec:
           readinessProbe:
             httpGet:
               path: /actuator/health/readiness
-              port: 8080
+              port: management
             initialDelaySeconds: 20
             periodSeconds: 10
             timeoutSeconds: 5
@@ -72,3 +74,21 @@ spec:
       targetPort: 8080
       nodePort: 30080
       name: http
+---
+# Actuator on the management port, reachable inside the cluster only (Prometheus); never exposed by the NodePort
+apiVersion: v1
+kind: Service
+metadata:
+  name: docpilot-api-management
+  namespace: docpilot
+  labels:
+    app.kubernetes.io/name: docpilot-api
+    app.kubernetes.io/part-of: docpilot
+spec:
+  type: ClusterIP
+  selector:
+    app: docpilot-api
+  ports:
+    - port: 8090
+      targetPort: management
+      name: management

@@ -79,7 +79,7 @@ data:
       - job_name: 'docpilot-api'
         metrics_path: '/actuator/prometheus'
         static_configs:
-          - targets: ['docpilot-api.docpilot.svc.cluster.local:8080']
+          - targets: ['docpilot-api-management.docpilot.svc.cluster.local:8090']
       - job_name: 'docpilot-worker'
         metrics_path: '/actuator/prometheus'
         static_configs:

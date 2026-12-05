@@ -1,7 +1,8 @@
-.PHONY: help up up-infra up-build down restart logs ps build test build-images run-api run-worker check-db k8s-apply k8s-delete clean
+.PHONY: help env up up-infra up-build down restart logs ps build test build-images run-api run-worker check-db k8s-apply k8s-delete clean
 
 help:
 	@echo "DocPilot Development Commands:"
+	@echo "  make env          - Create .env with random local secrets (once; never overwrites)"
 	@echo "  make up           - Start full stack (DocPilot API, Worker, and all infra)"
 	@echo "  make up-build     - Rebuild images and start full stack"
 	@echo "  make up-infra     - Start infrastructure only (without app containers)"
@@ -19,13 +20,18 @@ help:
 	@echo "  make k8s-delete   - Delete Kubernetes resources"
 	@echo "  make clean        - Clean Gradle build artifacts"
 
-up:
+env: .env
+
+.env:
+	scripts/init-env.sh
+
+up: .env
 	docker compose up -d
 
-up-build:
+up-build: .env
 	docker compose up -d --build
 
-up-infra:
+up-infra: .env
 	docker compose up -d postgres kafka kafka-ui redis object-storage jaeger prometheus grafana
 
 down:
@@ -53,13 +59,14 @@ build-images:
 test:
 	./gradlew test
 
-run-api:
+run-api: .env
 	./gradlew :apps:api:bootRun --args='--spring.profiles.active=local'
 
-run-worker:
+run-worker: .env
 	./gradlew :apps:worker:bootRun --args='--spring.profiles.active=local'
 
 k8s-apply:
+	@test -f k8s/secrets.env || { echo "Create k8s/secrets.env from k8s/secrets.env.example first"; exit 1; }
 	kubectl apply -k k8s/
 
 k8s-delete:

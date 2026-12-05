@@ -2,114 +2,125 @@ package com.docpilot.api.controller;
 
 import com.docpilot.api.dto.AuthResponse;
 import com.docpilot.api.dto.LoginRequest;
-import com.docpilot.api.dto.UserInfoResponse;
-import com.docpilot.api.security.JwtService;
+import com.docpilot.api.dto.RegisterRequest;
+import com.docpilot.api.dto.UserResponse;
+import com.docpilot.api.security.AuthExceptions.InvalidRefreshTokenException;
+import com.docpilot.api.security.AuthService;
+import com.docpilot.api.security.AuthenticatedUser;
+import com.docpilot.api.security.RefreshTokenCookie;
 import io.swagger.v3.oas.annotations.Operation;
-import io.swagger.v3.oas.annotations.media.Content;
-import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
+import io.swagger.v3.oas.annotations.security.SecurityRequirements;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
-import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
-import org.springframework.security.authentication.AuthenticationManager;
-import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
-import org.springframework.security.core.Authentication;
-import org.springframework.security.core.GrantedAuthority;
-import org.springframework.security.core.userdetails.UserDetails;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
-import java.util.List;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.Map;
 
-@Slf4j
 @RestController
-@RequiredArgsConstructor
-@Tag(name = "Authentication", description = "User authentication and JWT token lifecycle management")
+@RequestMapping("/api/v1/auth")
+@Tag(name = "Authentication", description = "Accounts, login, token refresh (rotating HttpOnly cookie) and logout")
 public class AuthController {
 
-    private final AuthenticationManager authenticationManager;
-    private final JwtService jwtService;
+    private final AuthService authService;
+    private final RefreshTokenCookie refreshTokenCookie;
 
-    @Operation(
-            summary = "Authenticate user",
-            description = "Validates username and password credentials and issues a signed JWT Bearer token containing user roles."
-    )
-    @ApiResponses(value = {
-            @ApiResponse(
-                    responseCode = "200",
-                    description = "Successfully authenticated",
-                    content = @Content(mediaType = "application/json", schema = @Schema(implementation = AuthResponse.class))
-            ),
-            @ApiResponse(
-                    responseCode = "400",
-                    description = "Validation error in request payload"
-            ),
-            @ApiResponse(
-                    responseCode = "401",
-                    description = "Invalid credentials provided"
-            )
-    })
-    @PostMapping("/api/v1/auth/login")
-    public ResponseEntity<AuthResponse> login(@Valid @RequestBody LoginRequest request) {
-        log.info("Authentication request received for user: {}", request.getUsername());
-
-        Authentication authentication = authenticationManager.authenticate(
-                new UsernamePasswordAuthenticationToken(request.getUsername(), request.getPassword())
-        );
-
-        UserDetails userDetails = (UserDetails) authentication.getPrincipal();
-        String token = jwtService.generateToken(userDetails);
-        List<String> roles = userDetails.getAuthorities().stream()
-                .map(GrantedAuthority::getAuthority)
-                .toList();
-
-        log.info("User [{}] authenticated successfully with roles: {}", userDetails.getUsername(), roles);
-
-        return ResponseEntity.ok(AuthResponse.builder()
-                .token(token)
-                .tokenType("Bearer")
-                .username(userDetails.getUsername())
-                .roles(roles)
-                .expiresInMs(jwtService.getExpirationMs())
-                .build());
+    public AuthController(AuthService authService, RefreshTokenCookie refreshTokenCookie) {
+        this.authService = authService;
+        this.refreshTokenCookie = refreshTokenCookie;
     }
 
-    @Operation(
-            summary = "Get current authenticated user",
-            description = "Retrieves the username and assigned authorities/roles of the currently authenticated JWT bearer token session.",
-            security = @SecurityRequirement(name = "BearerAuth")
-    )
-    @ApiResponses(value = {
-            @ApiResponse(
-                    responseCode = "200",
-                    description = "Current user information successfully retrieved",
-                    content = @Content(mediaType = "application/json", schema = @Schema(implementation = UserInfoResponse.class))
-            ),
-            @ApiResponse(
-                    responseCode = "401",
-                    description = "Unauthorized - Missing or expired JWT token"
-            )
+    @Operation(summary = "Register an account", description = "Creates a USER account. Password: 12 to 72 bytes.")
+    @SecurityRequirements
+    @ApiResponses({
+            @ApiResponse(responseCode = "201", description = "Created"),
+            @ApiResponse(responseCode = "400", description = "Invalid email or password policy violated"),
+            @ApiResponse(responseCode = "403", description = "Registration is disabled"),
+            @ApiResponse(responseCode = "409", description = "Email already registered"),
+            @ApiResponse(responseCode = "429", description = "Too many requests from this address")
     })
-    @GetMapping("/api/v1/auth/me")
-    public ResponseEntity<UserInfoResponse> getCurrentUser(Authentication authentication) {
-        if (authentication == null || !authentication.isAuthenticated()) {
-            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
+    @PostMapping("/register")
+    public ResponseEntity<UserResponse> register(@Valid @RequestBody RegisterRequest request) {
+        return ResponseEntity.status(HttpStatus.CREATED)
+                .body(UserResponse.from(authService.register(request.email(), request.password(), request.displayName())));
+    }
+
+    @Operation(summary = "Log in",
+            description = "Returns a short-lived access token (use as `Authorization: Bearer <token>`) and sets the "
+                    + "refresh token as an HttpOnly cookie scoped to /api/v1/auth.")
+    @SecurityRequirements
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "Logged in"),
+            @ApiResponse(responseCode = "401", description = "Invalid email or password"),
+            @ApiResponse(responseCode = "429", description = "Too many attempts")
+    })
+    @PostMapping("/login")
+    public ResponseEntity<AuthResponse> login(@Valid @RequestBody LoginRequest request) {
+        return withTokens(authService.login(request.email(), request.password()));
+    }
+
+    @Operation(summary = "Refresh the access token",
+            description = "Reads the refresh token cookie, rotates it (the old one stops working) and returns a new "
+                    + "access token. Reusing an old refresh token ends the whole session.")
+    @SecurityRequirements
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "New tokens"),
+            @ApiResponse(responseCode = "401", description = "Missing, expired, revoked or reused refresh token")
+    })
+    @PostMapping("/refresh")
+    public ResponseEntity<?> refresh(HttpServletRequest request) {
+        try {
+            return withTokens(authService.refresh(refreshTokenCookie.read(request).orElse(null)));
+        } catch (InvalidRefreshTokenException e) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
+                    .header(HttpHeaders.SET_COOKIE, refreshTokenCookie.clear().toString())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(Map.of("timestamp", Instant.now(), "status", 401, "error", "Unauthorized",
+                            "message", "Session expired; please log in again"));
         }
+    }
 
-        List<String> roles = authentication.getAuthorities().stream()
-                .map(GrantedAuthority::getAuthority)
-                .toList();
+    @Operation(summary = "Log out", description = "Revokes the session of the refresh token cookie and clears it. "
+            + "Access tokens already issued stay valid until they expire (at most 15 minutes by default).")
+    @SecurityRequirements
+    @ApiResponse(responseCode = "204", description = "Logged out")
+    @PostMapping("/logout")
+    public ResponseEntity<Void> logout(HttpServletRequest request) {
+        authService.logout(refreshTokenCookie.read(request).orElse(null));
+        return ResponseEntity.noContent()
+                .header(HttpHeaders.SET_COOKIE, refreshTokenCookie.clear().toString())
+                .build();
+    }
 
-        return ResponseEntity.ok(UserInfoResponse.builder()
-                .username(authentication.getName())
-                .roles(roles)
-                .build());
+    @Operation(summary = "Current user", security = @SecurityRequirement(name = "BearerAuth"))
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "The authenticated account"),
+            @ApiResponse(responseCode = "401", description = "Missing or expired access token")
+    })
+    @GetMapping("/me")
+    public UserResponse me(AuthenticatedUser user) {
+        return UserResponse.from(authService.currentUser(user.id()));
+    }
+
+    private ResponseEntity<AuthResponse> withTokens(AuthService.AuthResult result) {
+        long expiresIn = Math.max(0, Duration.between(Instant.now(), result.accessToken().expiresAt()).toSeconds());
+        return ResponseEntity.ok()
+                .header(HttpHeaders.SET_COOKIE, refreshTokenCookie.create(result.refreshToken()).toString())
+                .header(HttpHeaders.CACHE_CONTROL, "no-store")
+                .body(new AuthResponse(result.accessToken().value(), "Bearer", expiresIn,
+                        UserResponse.from(result.user())));
     }
 }

@@ -25,7 +25,8 @@ import java.util.UUID;
 /**
  * Asks for a communication to be generated (finding F-05). The HTTP request only records the request and a
  * {@code communication.requested} event in one transaction and returns immediately; the worker calls the LLM and the
- * client follows progress over Server-Sent Events or by polling the communication.
+ * client follows progress over Server-Sent Events or by polling the communication. Only the document's owner may
+ * request or retry (F-11).
  */
 @Slf4j
 @Service
@@ -39,11 +40,12 @@ public class CommunicationRequestService {
 
     /** @throws com.docpilot.domain.InvalidStateTransitionException if the document is not READY (409) */
     @Transactional
-    public Communication request(UUID documentId, CommunicationType type, String tone, String targetPlatform) {
+    public Communication request(UUID ownerId, UUID documentId, CommunicationType type, String tone,
+                                 String targetPlatform) {
         if (type == null) {
             throw new IllegalArgumentException("Communication type is required (EMAIL or SOCIAL)");
         }
-        Document document = documentRepository.findById(documentId)
+        Document document = documentRepository.findByIdAndOwnerId(documentId, ownerId)
                 .orElseThrow(() -> new NotFoundException("Document", documentId));
         String correlationId = document.getCorrelationId() != null
                 ? document.getCorrelationId() : CorrelationContext.getOrGenerateCorrelationId(null);
@@ -63,8 +65,8 @@ public class CommunicationRequestService {
 
     /** Requests generation again after it failed for good (Kafka retries exhausted). */
     @Transactional
-    public Communication retry(UUID communicationId) {
-        Communication communication = communicationRepository.findByIdWithDocument(communicationId)
+    public Communication retry(UUID ownerId, UUID communicationId) {
+        Communication communication = communicationRepository.findByIdAndOwner(communicationId, ownerId)
                 .orElseThrow(() -> new NotFoundException("Communication", communicationId));
         communication.retryGeneration();
         communicationRepository.save(communication);

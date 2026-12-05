@@ -13,7 +13,10 @@ import org.springframework.transaction.annotation.Transactional;
 import java.util.List;
 import java.util.UUID;
 
-/** Read side for communications (controllers no longer use repositories directly, F-18). */
+/**
+ * Read side for communications (controllers no longer use repositories directly, F-18). Scoped to the owner of the
+ * document: other users' communications are not found (F-11).
+ */
 @Service
 @RequiredArgsConstructor
 @Transactional(readOnly = true)
@@ -23,22 +26,20 @@ public class CommunicationQueryService {
     private final CommunicationRevisionRepository revisionRepository;
     private final DocumentRepository documentRepository;
 
-    public Communication get(UUID communicationId) {
-        return communicationRepository.findById(communicationId)
+    public Communication get(UUID ownerId, UUID communicationId) {
+        return communicationRepository.findByIdAndOwner(communicationId, ownerId)
                 .orElseThrow(() -> new NotFoundException("Communication", communicationId));
     }
 
-    public List<Communication> listForDocument(UUID documentId) {
-        if (!documentRepository.existsById(documentId)) {
+    public List<Communication> listForDocument(UUID ownerId, UUID documentId) {
+        if (!documentRepository.existsByIdAndOwnerId(documentId, ownerId)) {
             throw new NotFoundException("Document", documentId);
         }
         return communicationRepository.findByDocument_IdOrderByCreatedAtAsc(documentId);
     }
 
-    public List<CommunicationRevision> revisions(UUID communicationId) {
-        if (!communicationRepository.existsById(communicationId)) {
-            throw new NotFoundException("Communication", communicationId);
-        }
+    public List<CommunicationRevision> revisions(UUID ownerId, UUID communicationId) {
+        get(ownerId, communicationId);
         return revisionRepository.findByCommunicationIdOrderByRevisionNumberAsc(communicationId);
     }
 }

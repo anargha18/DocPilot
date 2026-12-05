@@ -2,7 +2,7 @@ spring:
   datasource:
     url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://postgres:5432/docpilot}
     username: ${SPRING_DATASOURCE_USERNAME:docpilot}
-    password: ${SPRING_DATASOURCE_PASSWORD:docpilot_secret}
+    password: ${SPRING_DATASOURCE_PASSWORD}
     driver-class-name: org.postgresql.Driver
   kafka:
     bootstrap-servers: ${SPRING_KAFKA_BOOTSTRAP_SERVERS:kafka:29092}
@@ -14,7 +14,5 @@ spring:
 docpilot:
   storage:
     endpoint: ${DOCPILOT_STORAGE_ENDPOINT:http://object-storage:9000}
-    access-key: ${DOCPILOT_STORAGE_ACCESS_KEY:docpilot}
-    secret-key: ${DOCPILOT_STORAGE_SECRET_KEY:docpilot_storage_secret}
     bucket: ${DOCPILOT_STORAGE_BUCKET:docpilot-documents}
 

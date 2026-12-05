@@ -1,20 +1,14 @@
 package com.docpilot.api.dto;
 
 import jakarta.validation.constraints.NotBlank;
-import lombok.AllArgsConstructor;
-import lombok.Builder;
-import lombok.Data;
-import lombok.NoArgsConstructor;
+import jakarta.validation.constraints.Size;
 
-@Data
-@Builder
-@NoArgsConstructor
-@AllArgsConstructor
-public class LoginRequest {
+public record LoginRequest(
+        @NotBlank(message = "Email cannot be blank") @Size(max = 320) String email,
+        @NotBlank(message = "Password cannot be blank") @Size(max = 256) String password) {
 
-    @NotBlank(message = "Username cannot be blank")
-    private String username;
-
-    @NotBlank(message = "Password cannot be blank")
-    private String password;
+    @Override
+    public String toString() {
+        return "LoginRequest[email=" + email + "]";
+    }
 }

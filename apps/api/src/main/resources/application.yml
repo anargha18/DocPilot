@@ -12,6 +12,16 @@ spring:
       hibernate:
         dialect: org.hibernate.dialect.PostgreSQLDialect
         format_sql: true
+  servlet:
+    multipart:
+      # Upload limit (F-11); UploadValidator enforces the same file size
+      max-file-size: ${DOCPILOT_UPLOAD_MAX_FILE_SIZE:10MB}
+      max-request-size: ${DOCPILOT_UPLOAD_MAX_REQUEST_SIZE:11MB}
+  data:
+    redis:
+      # The rate limiter fails open; short timeouts keep a Redis outage from slowing every request
+      timeout: 500ms
+      connect-timeout: 500ms
   flyway:
     enabled: true
     baseline-on-migrate: true
@@ -39,8 +49,17 @@ spring:
 
 server:
   port: 8080
+  error:
+    # Never leak exception details in Spring Boot's fallback error responses
+    include-message: never
+    include-stacktrace: never
+    include-exception: false
 
 management:
+  server:
+    # Actuator runs on its own port, not exposed publicly (Prometheus scrapes it, probes use it). Requests on this
+    # port need no credentials; on the application port only health and info are public (ADR-0009).
+    port: ${MANAGEMENT_SERVER_PORT:8090}
   endpoints:
     web:
       exposure:
@@ -62,7 +81,8 @@ management:
         enabled: false
   endpoint:
     health:
-      show-details: always
+      show-details: when-authorized
+      roles: ADMIN
       probes:
         enabled: true
   health:
@@ -79,24 +99,29 @@ management:
 docpilot:
   security:
     jwt:
-      secret: ${DOCPILOT_JWT_SECRET:docpilot-secret-jwt-key-for-portfolio-authentication-must-be-at-least-256-bits-long-docpilot}
-      expiration-ms: ${DOCPILOT_JWT_EXPIRATION_MS:86400000}
-    users:
-      - username: ${DOCPILOT_DEFAULT_USER_USERNAME:user}
-        password: ${DOCPILOT_DEFAULT_USER_PASSWORD:password}
-        roles:
-          - USER
-      - username: ${DOCPILOT_ADMIN_USERNAME:admin}
-        password: ${DOCPILOT_ADMIN_PASSWORD:password}
-        roles:
-          - USER
-          - ADMIN
+      # Required, at least 32 bytes. No default on purpose (F-11): the API does not start without it.
+      secret: ${DOCPILOT_JWT_SECRET:}
+      access-token-ttl: ${DOCPILOT_JWT_ACCESS_TOKEN_TTL:PT15M}
+    refresh-token:
+      ttl: ${DOCPILOT_REFRESH_TOKEN_TTL:P7D}
+      session-max-age: ${DOCPILOT_SESSION_MAX_AGE:P30D}
+      # Secure cookies are only sent over HTTPS (browsers also accept them on http://localhost)
+      cookie-secure: ${DOCPILOT_REFRESH_COOKIE_SECURE:true}
+    registration-enabled: ${DOCPILOT_REGISTRATION_ENABLED:true}
+    bootstrap-admin:
+      email: ${DOCPILOT_BOOTSTRAP_ADMIN_EMAIL:}
+      password: ${DOCPILOT_BOOTSTRAP_ADMIN_PASSWORD:}
+    cors:
+      allowed-origins: ${DOCPILOT_CORS_ALLOWED_ORIGINS:http://localhost:5173}
+  rate-limit:
+    enabled: ${DOCPILOT_RATE_LIMIT_ENABLED:true}
   storage:
     # Defaults target the local S3-compatible server. To use AWS S3, set DOCPILOT_STORAGE_ENDPOINT to an
     # empty value explicitly and provide AWS credentials (ADR-0006). Real AWS is never used implicitly.
     endpoint: ${DOCPILOT_STORAGE_ENDPOINT:http://localhost:9000}
-    access-key: ${DOCPILOT_STORAGE_ACCESS_KEY:docpilot}
-    secret-key: ${DOCPILOT_STORAGE_SECRET_KEY:docpilot_storage_secret}
+    # Credentials come from the environment (.env locally); empty = AWS default credential chain
+    access-key: ${DOCPILOT_STORAGE_ACCESS_KEY:}
+    secret-key: ${DOCPILOT_STORAGE_SECRET_KEY:}
     bucket: ${DOCPILOT_STORAGE_BUCKET:docpilot-documents}
     region: ${DOCPILOT_STORAGE_REGION:us-east-1}
     path-style-access: true

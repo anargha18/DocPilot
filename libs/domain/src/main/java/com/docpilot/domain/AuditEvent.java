@@ -50,8 +50,13 @@ public class AuditEvent {
     @Column(name = "action", nullable = false, updatable = false, length = 50)
     private AuditAction action;
 
-    @Column(name = "actor", nullable = false, updatable = false, length = 100)
+    /** Human-readable actor at the time (the user's email, or {@code system}). */
+    @Column(name = "actor", nullable = false, updatable = false, length = 320)
     private String actor;
+
+    /** The acting user's id; null when the system acted (worker, relay). */
+    @Column(name = "actor_id", updatable = false)
+    private UUID actorId;
 
     @Column(name = "summary", updatable = false, columnDefinition = "TEXT")
     private String summary;
@@ -68,6 +73,12 @@ public class AuditEvent {
 
     public AuditEvent(UUID documentId, AuditEntityType entityType, UUID entityId, AuditAction action, String actor,
                       String summary, String payload, String correlationId, Instant occurredAt) {
+        this(documentId, entityType, entityId, action, actor, null, summary, payload, correlationId, occurredAt);
+    }
+
+    public AuditEvent(UUID documentId, AuditEntityType entityType, UUID entityId, AuditAction action, String actor,
+                      UUID actorId, String summary, String payload, String correlationId, Instant occurredAt) {
+        this.actorId = actorId;
         this.documentId = Objects.requireNonNull(documentId, "documentId");
         this.entityType = Objects.requireNonNull(entityType, "entityType");
         this.entityId = Objects.requireNonNull(entityId, "entityId");

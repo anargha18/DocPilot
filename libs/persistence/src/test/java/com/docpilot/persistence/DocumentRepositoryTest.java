@@ -1,5 +1,7 @@
 package com.docpilot.persistence;
 
+import com.docpilot.domain.testsupport.DomainFixtures;
+
 import com.docpilot.persistence.testsupport.PostgresIntegrationTest;
 import com.docpilot.domain.Document;
 import com.docpilot.domain.DocumentStatus;
@@ -22,7 +24,7 @@ class DocumentRepositoryTest extends PostgresIntegrationTest {
     @Test
     @DisplayName("Should persist and retrieve an uploaded document with timestamps")
     void shouldPersistAndRetrieveDocument() {
-        Document saved = documentRepository.save(Document.uploaded("annual-report-2025.pdf",
+        Document saved = documentRepository.save(Document.uploaded(DomainFixtures.FIXTURE_OWNER_ID, "annual-report-2025.pdf",
                 "documents/2025/annual-report.pdf", "application/pdf", 2048576L, "a".repeat(64), "corr-1"));
 
         assertThat(saved.getId()).isNotNull();
@@ -41,7 +43,7 @@ class DocumentRepositoryTest extends PostgresIntegrationTest {
     @Test
     @DisplayName("Should persist every lifecycle state: UPLOADED -> PROCESSING -> FAILED -> PROCESSING -> READY")
     void shouldPersistLifecycleStates() {
-        Document document = documentRepository.save(Document.uploaded("q3-update.docx", "documents/q3-update.docx",
+        Document document = documentRepository.save(Document.uploaded(DomainFixtures.FIXTURE_OWNER_ID, "q3-update.docx", "documents/q3-update.docx",
                 "application/vnd.openxmlformats-officedocument.wordprocessingml.document", 102400L, null, null));
         assertThat(documentRepository.findByStatus(DocumentStatus.UPLOADED)).extracting(Document::getId).contains(document.getId());
 
@@ -63,8 +65,8 @@ class DocumentRepositoryTest extends PostgresIntegrationTest {
     @Test
     @DisplayName("Should list documents newest first")
     void shouldFindAllNewestFirst() {
-        Document doc1 = documentRepository.saveAndFlush(Document.uploaded("doc1.pdf", "key1", "application/pdf", 5000L, null, null));
-        Document doc2 = documentRepository.saveAndFlush(Document.uploaded("doc2.pdf", "key2", "application/pdf", 6000L, null, null));
+        Document doc1 = documentRepository.saveAndFlush(Document.uploaded(DomainFixtures.FIXTURE_OWNER_ID, "doc1.pdf", "key1", "application/pdf", 5000L, null, null));
+        Document doc2 = documentRepository.saveAndFlush(Document.uploaded(DomainFixtures.FIXTURE_OWNER_ID, "doc2.pdf", "key2", "application/pdf", 6000L, null, null));
 
         List<Document> ordered = documentRepository.findAllByOrderByCreatedAtDesc();
 

@@ -1,26 +1,14 @@
 package com.docpilot.api.dto;
 
-import lombok.AllArgsConstructor;
-import lombok.Builder;
-import lombok.Data;
-import lombok.NoArgsConstructor;
+/**
+ * Login/refresh result. The refresh token is not in the body: it is set as an HttpOnly cookie.
+ *
+ * @param expiresIn access token lifetime in seconds
+ */
+public record AuthResponse(String accessToken, String tokenType, long expiresIn, UserResponse user) {
 
-import java.util.List;
-
-@Data
-@Builder
-@NoArgsConstructor
-@AllArgsConstructor
-public class AuthResponse {
-
-    private String token;
-
-    @Builder.Default
-    private String tokenType = "Bearer";
-
-    private String username;
-
-    private List<String> roles;
-
-    private long expiresInMs;
+    @Override
+    public String toString() {
+        return "AuthResponse[user=" + user + "]";
+    }
 }

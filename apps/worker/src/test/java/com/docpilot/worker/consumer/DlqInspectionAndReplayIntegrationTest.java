@@ -1,5 +1,7 @@
 package com.docpilot.worker.consumer;
 
+import com.docpilot.domain.testsupport.DomainFixtures;
+
 import com.docpilot.worker.support.KafkaTestRecords;
 import com.docpilot.persistence.testsupport.PostgresTestDatabase;
 import com.docpilot.domain.Document;
@@ -94,7 +96,7 @@ class DlqInspectionAndReplayIntegrationTest {
         String content = "Testing failure path routing and Dead Letter Queue inspection/replay.";
         String storageKey = storageService.upload(filename, content.getBytes(StandardCharsets.UTF_8), "text/plain");
 
-        Document doc = Document.uploaded(filename, storageKey, "text/plain", (long) content.length(), null, null);
+        Document doc = Document.uploaded(DomainFixtures.FIXTURE_OWNER_ID, filename, storageKey, "text/plain", (long) content.length(), null, null);
         doc = documentRepository.save(doc);
         UUID docId = doc.getId();
 

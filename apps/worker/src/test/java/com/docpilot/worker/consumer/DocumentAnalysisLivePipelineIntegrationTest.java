@@ -1,5 +1,7 @@
 package com.docpilot.worker.consumer;
 
+import com.docpilot.domain.testsupport.DomainFixtures;
+
 import com.docpilot.worker.support.KafkaTestRecords;
 import com.docpilot.domain.AuditAction;
 import com.docpilot.domain.AuditEvent;
@@ -41,6 +43,8 @@ import static org.awaitility.Awaitility.await;
 @SpringBootTest(properties = {
         "spring.jpa.hibernate.ddl-auto=none",
         "spring.flyway.enabled=true",
+        // Fixture document owner (persistence test fixtures)
+        "spring.flyway.locations=classpath:db/migration,classpath:db/testdata",
         "spring.ai.vectorstore.type=pgvector",
         "spring.ai.vectorstore.pgvector.initialize-schema=false",
         "spring.ai.vectorstore.pgvector.schema-validation=false",
@@ -97,7 +101,7 @@ class DocumentAnalysisLivePipelineIntegrationTest {
         assertThat(storageKey).isNotBlank();
 
         // 2. Persist Document in UPLOADED status
-        Document doc = Document.uploaded(filename, storageKey, "text/plain", (long) content.length(), null, null);
+        Document doc = Document.uploaded(DomainFixtures.FIXTURE_OWNER_ID, filename, storageKey, "text/plain", (long) content.length(), null, null);
         doc = documentRepository.save(doc);
         UUID docId = doc.getId();
 

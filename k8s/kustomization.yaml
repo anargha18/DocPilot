@@ -4,7 +4,6 @@ kind: Kustomization
 resources:
   - 00-namespace.yaml
   - 01-configmap.yaml
-  - 02-secret.yaml
   - 03-postgres.yaml
   - 04-kafka.yaml
   - 05-redis.yaml
@@ -12,3 +11,11 @@ resources:
   - 07-observability.yaml
   - 08-docpilot-api.yaml
   - 09-docpilot-worker.yaml
+
+# Secrets are not committed (F-11): kustomize builds the Secret from the git-ignored k8s/secrets.env
+# (template: k8s/secrets.env.example). The name hash suffix rolls the pods when a secret changes.
+secretGenerator:
+  - name: docpilot-secrets
+    namespace: docpilot
+    envs:
+      - secrets.env

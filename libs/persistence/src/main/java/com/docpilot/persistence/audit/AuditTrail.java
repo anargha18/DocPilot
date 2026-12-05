@@ -16,6 +16,7 @@ import tools.jackson.databind.ObjectMapper;
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 
 /**
@@ -57,16 +58,15 @@ public class AuditTrail {
     public AuditEvent record(UUID documentId, AuditEntityType entityType, UUID entityId, AuditAction action,
                              String summary, Map<String, ?> payload, String correlationId) {
         String effectiveCorrelationId = correlationId != null ? correlationId : CorrelationContext.getCorrelationId();
-        return auditEventRepository.save(new AuditEvent(documentId, entityType, entityId, action, currentActor(),
+        Optional<AuditActor> actor = currentActor();
+        return auditEventRepository.save(new AuditEvent(documentId, entityType, entityId, action,
+                actor.map(AuditActor::name).orElse(SYSTEM_ACTOR), actor.map(AuditActor::id).orElse(null),
                 summary, toJson(payload), effectiveCorrelationId, Instant.now()));
     }
 
-    private String currentActor() {
+    private Optional<AuditActor> currentActor() {
         AuditActorProvider provider = actorProvider.getIfAvailable();
-        if (provider == null) {
-            return SYSTEM_ACTOR;
-        }
-        return provider.currentActor().filter(name -> !name.isBlank()).orElse(SYSTEM_ACTOR);
+        return provider != null ? provider.currentActor() : Optional.empty();
     }
 
     private String toJson(Map<String, ?> payload) {

@@ -20,4 +20,8 @@ public interface CommunicationRepository extends JpaRepository<Communication, UU
 
     @Query("SELECT c FROM Communication c JOIN FETCH c.document WHERE c.id = :id")
     Optional<Communication> findByIdWithDocument(@Param("id") UUID id);
+
+    /** A communication of a document owned by the given user (otherwise empty, reported as 404, F-11). */
+    @Query("SELECT c FROM Communication c JOIN FETCH c.document d WHERE c.id = :id AND d.ownerId = :ownerId")
+    Optional<Communication> findByIdAndOwner(@Param("id") UUID id, @Param("ownerId") UUID ownerId);
 }

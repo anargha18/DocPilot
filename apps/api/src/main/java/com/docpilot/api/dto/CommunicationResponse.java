@@ -21,6 +21,8 @@ public record CommunicationResponse(
         String externalId,
         String failureReason,
         Instant approvedAt,
+        /* Id of the user who approved the draft */
+        UUID approvedBy,
         Instant sentAt,
         String correlationId,
         Instant createdAt,
@@ -30,6 +32,6 @@ public record CommunicationResponse(
         return new CommunicationResponse(comm.getId(), comm.getDocumentId(), comm.getType(), comm.getSubject(),
                 comm.getBody(), comm.getStatus(), comm.getEditCount(), comm.getDeliveryAttempts(),
                 comm.getDestination(), comm.getExternalId(), comm.getFailureReason(), comm.getApprovedAt(),
-                comm.getSentAt(), comm.getCorrelationId(), comm.getCreatedAt(), comm.getUpdatedAt());
+                comm.getApprovedBy(), comm.getSentAt(), comm.getCorrelationId(), comm.getCreatedAt(), comm.getUpdatedAt());
     }
 }

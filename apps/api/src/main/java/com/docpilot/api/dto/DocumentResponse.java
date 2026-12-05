@@ -9,7 +9,6 @@ import java.util.UUID;
 public record DocumentResponse(
         UUID id,
         String filename,
-        String storageKey,
         String contentType,
         Long fileSize,
         String checksumSha256,
@@ -20,7 +19,7 @@ public record DocumentResponse(
         Instant updatedAt
 ) {
     public static DocumentResponse from(Document doc) {
-        return new DocumentResponse(doc.getId(), doc.getFilename(), doc.getStorageKey(), doc.getContentType(),
+        return new DocumentResponse(doc.getId(), doc.getFilename(), doc.getContentType(),
                 doc.getFileSize(), doc.getChecksumSha256(), doc.getStatus(), doc.getFailureReason(),
                 doc.getCorrelationId(), doc.getCreatedAt(), doc.getUpdatedAt());
     }

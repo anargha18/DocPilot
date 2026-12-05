@@ -78,6 +78,10 @@ public class Communication extends BaseEntity {
     @Column(name = "approved_at")
     private Instant approvedAt;
 
+    /** The user who approved the draft ({@code users.id}); null for approvals recorded before Phase 5. */
+    @Column(name = "approved_by")
+    private UUID approvedBy;
+
     @Column(name = "sent_at")
     private Instant sentAt;
 
@@ -171,12 +175,14 @@ public class Communication extends BaseEntity {
         editCount++;
     }
 
-    public void approve(Instant when) {
+    public void approve(Instant when, UUID approver) {
+        Objects.requireNonNull(approver, "approver");
         if (status == CommunicationStatus.APPROVED) {
             throw new InvalidStateTransitionException("Communication [" + getId() + "] has already been approved.");
         }
         transitionTo(CommunicationStatus.APPROVED);
         this.approvedAt = when;
+        this.approvedBy = approver;
     }
 
     public void reject() {

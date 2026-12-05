@@ -4,6 +4,7 @@ import com.docpilot.api.dto.CommunicationResponse;
 import com.docpilot.api.dto.CommunicationRevisionResponse;
 import com.docpilot.api.dto.CreateCommunicationRequest;
 import com.docpilot.api.dto.EditCommunicationRequest;
+import com.docpilot.api.security.AuthenticatedUser;
 import com.docpilot.domain.Communication;
 import com.docpilot.api.service.CommunicationQueryService;
 import com.docpilot.api.service.CommunicationRequestService;
@@ -31,7 +32,8 @@ import java.util.UUID;
 @RestController
 @RequestMapping("/api/v1")
 @RequiredArgsConstructor
-@Tag(name = "Communications", description = "Asynchronous generation, single edit, approval and delivery status")
+@Tag(name = "Communications", description = "Asynchronous generation, single edit, approval and delivery status. "
+        + "Only the owner of the document sees its communications (others get 404).")
 @SecurityRequirement(name = "BearerAuth")
 public class CommunicationController {
 
@@ -50,10 +52,11 @@ public class CommunicationController {
             @ApiResponse(responseCode = "409", description = "Document is not READY")
     })
     @PostMapping("/documents/{id}/communications")
-    public ResponseEntity<CommunicationResponse> requestCommunication(@PathVariable("id") UUID documentId,
+    public ResponseEntity<CommunicationResponse> requestCommunication(AuthenticatedUser user,
+                                                                      @PathVariable("id") UUID documentId,
                                                                       @Valid @RequestBody CreateCommunicationRequest request) {
-        Communication comm = communicationRequestService.request(documentId, request.getType(), request.getTone(),
-                request.getTargetPlatform());
+        Communication comm = communicationRequestService.request(user.id(), documentId, request.getType(),
+                request.getTone(), request.getTargetPlatform());
         return ResponseEntity.accepted()
                 .location(ServletUriComponentsBuilder.fromCurrentContextPath()
                         .path("/api/v1/communications/{id}").buildAndExpand(comm.getId()).toUri())
@@ -62,20 +65,21 @@ public class CommunicationController {
 
     @Operation(summary = "List the communications of a document")
     @GetMapping("/documents/{id}/communications")
-    public List<CommunicationResponse> getCommunicationsForDocument(@PathVariable("id") UUID documentId) {
-        return communicationQueryService.listForDocument(documentId).stream().map(CommunicationResponse::from).toList();
+    public List<CommunicationResponse> getCommunicationsForDocument(AuthenticatedUser user,
+                                                                    @PathVariable("id") UUID documentId) {
+        return communicationQueryService.listForDocument(user.id(), documentId).stream().map(CommunicationResponse::from).toList();
     }
 
     @Operation(summary = "Get a communication")
     @GetMapping("/communications/{id}")
-    public CommunicationResponse getCommunication(@PathVariable("id") UUID id) {
-        return CommunicationResponse.from(communicationQueryService.get(id));
+    public CommunicationResponse getCommunication(AuthenticatedUser user, @PathVariable("id") UUID id) {
+        return CommunicationResponse.from(communicationQueryService.get(user.id(), id));
     }
 
     @Operation(summary = "List revisions", description = "Revision 1 is generated, revision 2 the user's single edit.")
     @GetMapping("/communications/{id}/revisions")
-    public List<CommunicationRevisionResponse> getRevisions(@PathVariable("id") UUID id) {
-        return communicationQueryService.revisions(id).stream().map(CommunicationRevisionResponse::from).toList();
+    public List<CommunicationRevisionResponse> getRevisions(AuthenticatedUser user, @PathVariable("id") UUID id) {
+        return communicationQueryService.revisions(user.id(), id).stream().map(CommunicationRevisionResponse::from).toList();
     }
 
     @Operation(summary = "Retry generation", description = "Only after generation failed for good (GENERATION_FAILED).")
@@ -84,8 +88,8 @@ public class CommunicationController {
             @ApiResponse(responseCode = "409", description = "Not in GENERATION_FAILED")
     })
     @PostMapping("/communications/{id}/retry")
-    public ResponseEntity<CommunicationResponse> retryGeneration(@PathVariable("id") UUID id) {
-        return ResponseEntity.accepted().body(CommunicationResponse.from(communicationRequestService.retry(id)));
+    public ResponseEntity<CommunicationResponse> retryGeneration(AuthenticatedUser user, @PathVariable("id") UUID id) {
+        return ResponseEntity.accepted().body(CommunicationResponse.from(communicationRequestService.retry(user.id(), id)));
     }
 
     @Operation(summary = "Edit a draft (once)")
@@ -95,11 +99,11 @@ public class CommunicationController {
             @ApiResponse(responseCode = "409", description = "Already edited, or not a DRAFT")
     })
     @PatchMapping("/communications/{id}")
-    public CommunicationResponse editCommunication(@PathVariable("id") UUID id,
+    public CommunicationResponse editCommunication(AuthenticatedUser user, @PathVariable("id") UUID id,
                                                    @RequestBody(required = false) EditCommunicationRequest request) {
         String subject = request != null ? request.getSubject() : null;
         String body = request != null ? request.getBody() : null;
-        return CommunicationResponse.from(communicationReviewService.editCommunication(id, subject, body));
+        return CommunicationResponse.from(communicationReviewService.editCommunication(user.id(), id, subject, body));
     }
 
     @Operation(summary = "Approve a draft", description = "Queues delivery (communication.approved).")
@@ -108,8 +112,8 @@ public class CommunicationController {
             @ApiResponse(responseCode = "409", description = "Not a DRAFT")
     })
     @PostMapping("/communications/{id}/approve")
-    public CommunicationResponse approveCommunication(@PathVariable("id") UUID id) {
-        return CommunicationResponse.from(communicationReviewService.approveCommunication(id));
+    public CommunicationResponse approveCommunication(AuthenticatedUser user, @PathVariable("id") UUID id) {
+        return CommunicationResponse.from(communicationReviewService.approveCommunication(user.id(), id));
     }
 
     @Operation(summary = "Reject a draft")
@@ -118,7 +122,7 @@ public class CommunicationController {
             @ApiResponse(responseCode = "409", description = "Not a DRAFT")
     })
     @PostMapping("/communications/{id}/reject")
-    public CommunicationResponse rejectCommunication(@PathVariable("id") UUID id) {
-        return CommunicationResponse.from(communicationReviewService.rejectCommunication(id));
+    public CommunicationResponse rejectCommunication(AuthenticatedUser user, @PathVariable("id") UUID id) {
+        return CommunicationResponse.from(communicationReviewService.rejectCommunication(user.id(), id));
     }
 }

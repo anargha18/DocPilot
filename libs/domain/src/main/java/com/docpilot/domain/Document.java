@@ -11,10 +11,12 @@ import lombok.Getter;
 import lombok.NoArgsConstructor;
 
 import java.util.Objects;
+import java.util.UUID;
 
 /**
  * An uploaded file and its processing lifecycle ({@link DocumentStatus}). State changes only happen through the
- * methods below, which enforce the allowed transitions (finding F-15).
+ * methods below, which enforce the allowed transitions (finding F-15). Every document has an owner; only the owner
+ * may read or act on it and its communications (F-11, ADR-0009).
  */
 @Getter
 @Entity
@@ -25,6 +27,10 @@ public class Document extends BaseEntity {
     @Version
     @Column(name = "version")
     private Long version;
+
+    /** The uploading user ({@code users.id}); kept as an id so loading a document never loads the account. */
+    @Column(name = "owner_id", nullable = false, updatable = false)
+    private UUID ownerId;
 
     @Column(name = "filename", nullable = false)
     private String filename;
@@ -51,9 +57,10 @@ public class Document extends BaseEntity {
     @Column(name = "correlation_id")
     private String correlationId;
 
-    public static Document uploaded(String filename, String storageKey, String contentType, long fileSize,
-                                    String checksumSha256, String correlationId) {
+    public static Document uploaded(UUID ownerId, String filename, String storageKey, String contentType,
+                                    long fileSize, String checksumSha256, String correlationId) {
         Document document = new Document();
+        document.ownerId = Objects.requireNonNull(ownerId, "ownerId");
         document.filename = requireText(filename, "filename");
         document.storageKey = requireText(storageKey, "storageKey");
         document.contentType = requireText(contentType, "contentType");
@@ -81,6 +88,10 @@ public class Document extends BaseEntity {
     public void markFailed(String reason) {
         transitionTo(DocumentStatus.FAILED);
         this.failureReason = reason;
+    }
+
+    public boolean isOwnedBy(UUID userId) {
+        return ownerId.equals(userId);
     }
 
     public boolean isReady() {

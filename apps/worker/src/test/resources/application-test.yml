@@ -7,6 +7,8 @@ spring:
     open-in-view: false
   flyway:
     enabled: true
+    # db/testdata (persistence test fixtures): afterMigrate callback with the fixture document owner
+    locations: classpath:db/migration,classpath:db/testdata
   kafka:
     consumer:
       group-id: docpilot-worker-test-group

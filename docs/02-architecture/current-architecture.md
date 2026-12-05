@@ -1,15 +1,15 @@
 # Current Architecture
 
-_Describes the code as of Phase 4 (2026-12-05). Decisions: [ADR-0001](../adr/0001-modular-monolith-plus-worker.md) (two deployables), [ADR-0007](../adr/0007-separate-lifecycles-rich-domain-model.md) (domain and schema), [ADR-0008](../adr/0008-async-generation-sse-modules-observation.md) (async generation, SSE, modules, observation). Known defects reference the [architecture review](../review/2026-11-22-architecture-review.md)._
+_Describes the code as of Phase 5 (2026-12-06). Decisions: [ADR-0001](../adr/0001-modular-monolith-plus-worker.md) (two deployables), [ADR-0007](../adr/0007-separate-lifecycles-rich-domain-model.md) (domain and schema), [ADR-0008](../adr/0008-async-generation-sse-modules-observation.md) (async generation, SSE, modules, observation), [ADR-0009](../adr/0009-security-tokens-ownership-limits.md) (security). Known defects reference the [architecture review](../review/2026-11-22-architecture-review.md)._
 
 ## Containers
 
 ```mermaid
 flowchart LR
-    client[REST client / Swagger UI] -->|REST + JWT, SSE| api[docpilot-api :8080]
+    client[REST client / Swagger UI] -->|REST + Bearer JWT, SSE; refresh cookie| api[docpilot-api :8080, actuator :8090]
     api -->|S3 API upload| s3[(S3-compatible storage: RustFS :9000)]
     api -->|JPA, outbox rows, Flyway owner| pg[(PostgreSQL 18 + pgvector :5432)]
-    api -->|rate-limit keys, unused| redis[(Redis :6379)]
+    api -->|rate-limit counters| redis[(Redis :6379)]
     api & worker -->|OutboxRelay, SKIP LOCKED| kafka{{Kafka KRaft :9092}}
     kafka -->|uploaded / requested / approved| worker[docpilot-worker :8081]
     kafka -->|status events, per-instance group| api
@@ -19,7 +19,7 @@ flowchart LR
     worker -->|stub| x[X API]
     worker -->|LLM + embeddings, mock by default| openai[OpenAI]
     api & worker -->|OTLP traces| jaeger[Jaeger :16686]
-    prom[Prometheus :9090] -->|scrape /actuator/prometheus| api & worker
+    prom[Prometheus :9090] -->|scrape /actuator/prometheus, API on :8090| api & worker
     grafana[Grafana :3000] --> prom
 ```
 
@@ -41,11 +41,11 @@ flowchart BT
 |---|---|---|
 | `libs/domain` | `com.docpilot.domain` | Entities and state machines (`Document`, `Communication`, `CommunicationRevision`, `DocumentAnalysis`, `AuditEvent`), `EmailContent`, domain exceptions. JPA annotations only. Test fixture `DomainFixtures`. |
 | `libs/observability` | `com.docpilot.observability` | `CorrelationContext`, `DocPilotMetrics` (retries, DLQ, lag), `PipelineObservations` (stage / external-call observations), `TraceContext` (trace across the outbox), observation filter. Brings actuator, OpenTelemetry, Prometheus, JSON logging. |
-| `libs/persistence` | `com.docpilot.persistence` | Repositories, `AuditTrail`, **Flyway migrations** (V1–V9). Test fixtures `PostgresTestDatabase`, `PostgresIntegrationTest`, `NoOpTransactionManager`. |
+| `libs/persistence` | `com.docpilot.persistence` | Repositories, `AuditTrail`, **Flyway migrations** (V1–V10), `UserRepository`, `RefreshTokenRepository`. Test fixtures `PostgresTestDatabase`, `PostgresIntegrationTest`, `NoOpTransactionManager`. |
 | `libs/messaging` | `com.docpilot.messaging` | Event contracts + `KafkaTopics` + `InboundEvent`, `OutboxWriter` / `OutboxRelay` / `OutboxEvent`, `IdempotentConsumerService` / `ProcessedEvent`, Kafka config (topics, error handler, DLQ), DLQ inspect/replay, Kafka lag monitor. |
 | `libs/ai` | `com.docpilot.ai` | Spring AI configuration, mock chat/embedding models, `DocumentEmbeddingService` (pgvector `document_chunks`), `DocumentAnalysisResult`. Only the worker depends on it. |
 | `libs/storage` | `com.docpilot.storage` | `S3StorageService` (AWS SDK v2), properties, health indicator. Test fixture `S3TestContainer`. |
-| `apps/api` | `com.docpilot.api` | REST + SSE controllers, JWT security, use-case services (`DocumentService`, `CommunicationRequestService`, `CommunicationReviewService`, `CommunicationQueryService`), SSE stream (`DocumentEventStream`, `PipelineEventListener`). Runs Flyway. |
+| `apps/api` | `com.docpilot.api` | REST + SSE controllers, security (`security/`: resource-server JWT, refresh tokens, `AuthService`, `AuthenticatedUser`), rate limits (`ratelimit/`), upload validation (`upload/`), owner-scoped use-case services (`DocumentService`, `CommunicationRequestService`, `CommunicationReviewService`, `CommunicationQueryService`), SSE stream (`DocumentEventStream`, `PipelineEventListener`). Runs Flyway. |
 | `apps/worker` | `com.docpilot.worker` | Kafka consumers (analysis, generation, email, social), Tika extraction, AI analysis, `ContentGenerationService`, delivery (`DeliveryService` + `DeliveryChannel` per provider, `DeliveryStateService`, Resilience4j). Flyway disabled. |
 
 Gradle prevents compile-time dependencies against modules that are not declared. ArchUnit tests (`apps/*/…/ArchitectureTest`) add the rules Gradle cannot see: the domain is framework-free, entities have no public setters, libraries never depend on apps, only `libs/messaging` touches `KafkaTemplate` (events go through the outbox), controllers and consumers never use repositories, and the API has no AI code.
@@ -117,10 +117,10 @@ A generation failure records `GENERATION_FAILED` and `communication.generation-f
 
 ## API
 
-All endpoints are under `/api/v1` (Phase 4 removed the `/api` duplicates and aliases). List endpoints are paginated (`?page=0&size=20`, max 100). Unknown ids return 404, invalid transitions 409. `GET /api/v1/documents/{id}/events` is a Server-Sent Events stream: a `snapshot` event, then one event per status change named after its topic, heartbeats every 15 s. Swagger UI: `/swagger-ui.html`.
+All endpoints are under `/api/v1` (Phase 4 removed the `/api` duplicates and aliases). Everything except register/login/refresh/logout needs `Authorization: Bearer <access token>`. List endpoints are paginated (`?page=0&size=20`, max 100). Unknown ids and other users' resources return 404, invalid transitions 409. `GET /api/v1/documents/{id}/events` is a Server-Sent Events stream: a `snapshot` event, then one event per status change named after its topic, heartbeats every 15 s. Swagger UI: `/swagger-ui.html`.
 
 ## Cross-cutting
-- **Security:** stateless JWT (HS256), roles `USER`, `ADMIN`; `/api/v1/admin/**` requires `ADMIN` (redesign in Phase 5).
+- **Security:** see [07-security](../07-security/README.md). Accounts in `users`; 15-min HS256 access tokens validated by Spring Security's resource server; opaque rotating refresh tokens in an HttpOnly cookie; every query scoped to the owner (404 otherwise); roles `USER`, `ADMIN` (`/api/v1/admin/**`); Redis rate limits (fail open); content-sniffed uploads; actuator on management port 8090.
 - **Reliability:** see [06-reliability](../06-reliability/README.md): transactional outbox with SKIP LOCKED relay, in-transaction idempotency claims, delivery state machine, single retry layer (Kafka) + DLQ.
 - **Observability:** Micrometer Observation everywhere: HTTP, Kafka producer/consumer, Spring AI (`gen_ai` / vector store), and DocPilot stages (`docpilot.stage.duration`) and provider calls (`docpilot.external.call.duration`). One trace follows a request through the outbox, Kafka and the worker; the relay re-opens the trace stored with the outbox row. Logstash JSON logs with `correlationId` / `traceId`; Prometheus + Grafana; Jaeger via OTLP (`OTEL_EXPORTER_OTLP_ENDPOINT` is the collector base URL).
 - **Schema ownership:** only the API runs Flyway; the worker validates the schema with Hibernate and starts after the API (Compose `depends_on: service_healthy`).

@@ -24,7 +24,8 @@ import java.util.UUID;
 /**
  * The human review step: one edit, then approve or reject. The rules live on {@link Communication};
  * this service loads, persists, audits and emits {@code communication.approved} through the outbox.
- * Reviewing a communication never changes its document (separate lifecycles, F-10).
+ * Reviewing a communication never changes its document (separate lifecycles, F-10). Only the owner of the document
+ * may review its communications; for anyone else they do not exist (404, F-11).
  */
 @Slf4j
 @Service
@@ -41,8 +42,8 @@ public class CommunicationReviewService {
      * starts with a {@code Subject:} line (the format older clients send), which is split out.
      */
     @Transactional
-    public Communication editCommunication(UUID communicationId, String subject, String body) {
-        Communication comm = load(communicationId);
+    public Communication editCommunication(UUID ownerId, UUID communicationId, String subject, String body) {
+        Communication comm = load(ownerId, communicationId);
         if (body == null || body.isBlank()) {
             throw new IllegalArgumentException("Edited content must not be blank");
         }
@@ -65,25 +66,25 @@ public class CommunicationReviewService {
 
     /** Convenience for callers that send the whole text (email subject as a leading {@code Subject:} line). */
     @Transactional
-    public Communication editCommunication(UUID communicationId, String content) {
-        return editCommunication(communicationId, null, content);
+    public Communication editCommunication(UUID ownerId, UUID communicationId, String content) {
+        return editCommunication(ownerId, communicationId, null, content);
     }
 
     @Transactional
-    public Communication approveCommunication(UUID communicationId) {
-        Communication comm = load(communicationId);
+    public Communication approveCommunication(UUID ownerId, UUID communicationId) {
+        Communication comm = load(ownerId, communicationId);
         String correlationId = comm.getCorrelationId() != null
                 ? comm.getCorrelationId() : comm.getDocument().getCorrelationId();
         if (correlationId != null) {
             CorrelationContext.setCorrelationId(correlationId);
         }
 
-        return observations.stage("approval", comm.getDocumentId(), () -> approve(comm, correlationId));
+        return observations.stage("approval", comm.getDocumentId(), () -> approve(comm, ownerId, correlationId));
     }
 
-    private Communication approve(Communication comm, String correlationId) {
+    private Communication approve(Communication comm, UUID approver, String correlationId) {
         Instant now = Instant.now();
-        comm.approve(now);
+        comm.approve(now, approver);
         communicationRepository.save(comm);
         auditTrail.communication(comm, AuditAction.COMMUNICATION_APPROVED,
                 "Approved " + comm.getType() + " communication", Map.of("type", comm.getType()));
@@ -114,8 +115,8 @@ public class CommunicationReviewService {
 
     /** Rejects a draft. The pipeline stops for this communication: no event is emitted. */
     @Transactional
-    public Communication rejectCommunication(UUID communicationId) {
-        Communication comm = load(communicationId);
+    public Communication rejectCommunication(UUID ownerId, UUID communicationId) {
+        Communication comm = load(ownerId, communicationId);
         comm.reject();
         communicationRepository.save(comm);
         auditTrail.communication(comm, AuditAction.COMMUNICATION_REJECTED,
@@ -124,11 +125,11 @@ public class CommunicationReviewService {
         return comm;
     }
 
-    private Communication load(UUID communicationId) {
+    private Communication load(UUID ownerId, UUID communicationId) {
         if (communicationId == null) {
             throw new IllegalArgumentException("Communication ID cannot be null");
         }
-        return communicationRepository.findByIdWithDocument(communicationId)
+        return communicationRepository.findByIdAndOwner(communicationId, ownerId)
                 .orElseThrow(() -> new NotFoundException("Communication", communicationId));
     }
 }

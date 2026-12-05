@@ -1,5 +1,6 @@
 package com.docpilot.api.config;
 
+import com.docpilot.api.security.AuthenticatedUser;
 import io.swagger.v3.oas.models.Components;
 import io.swagger.v3.oas.models.OpenAPI;
 import io.swagger.v3.oas.models.info.Contact;
@@ -10,6 +11,7 @@ import io.swagger.v3.oas.models.security.SecurityScheme;
 import io.swagger.v3.oas.models.servers.Server;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springdoc.core.utils.SpringDocUtils;
 
 import java.util.List;
 
@@ -17,6 +19,11 @@ import java.util.List;
 public class OpenApiConfig {
 
     public static final String BEARER_AUTH = "BearerAuth";
+
+    static {
+        // Controllers receive the caller as a method parameter; it comes from the access token, not the request
+        SpringDocUtils.getConfig().addRequestWrapperToIgnore(AuthenticatedUser.class);
+    }
 
     @Bean
     public OpenAPI docPilotOpenAPI() {
@@ -49,7 +56,8 @@ public class OpenApiConfig {
                                 .type(SecurityScheme.Type.HTTP)
                                 .scheme("bearer")
                                 .bearerFormat("JWT")
-                                .description("Enter JWT Bearer token obtained from `/api/auth/login`")
+                                .description("Access token from `POST /api/v1/auth/login` (valid 15 minutes; "
+                                        + "renew with `POST /api/v1/auth/refresh`, which uses the refresh cookie)")
                         ))
                 .addSecurityItem(new SecurityRequirement().addList(BEARER_AUTH));
     }

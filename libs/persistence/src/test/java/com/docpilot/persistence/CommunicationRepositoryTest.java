@@ -50,7 +50,7 @@ class CommunicationRepositoryTest extends PostgresIntegrationTest {
 
         // Review and delivery workflow: DRAFT (edited once) -> APPROVED -> SENDING -> SENT
         emailComm.edit("Exclusive Launch Announcement", "We are thrilled to unveil...");
-        emailComm.approve(Instant.now());
+        emailComm.approve(Instant.now(), DomainFixtures.FIXTURE_OWNER_ID);
         emailComm.startSending();
         emailComm.markSent("team@docpilot.com", "msg-42", Instant.now());
         communicationRepository.saveAndFlush(emailComm);

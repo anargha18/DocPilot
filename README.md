@@ -19,7 +19,7 @@ DocPilot is an enterprise-grade, event-driven Java 25 / Spring Boot 4 platform t
 
 DocPilot was designed to showcase production-grade backend engineering and distributed systems principles:
 
-- **Backend Engineering**: Layered architecture, RESTful API design with Spring MVC, stateless JWT authentication with role-based access control (`ROLE_USER`, `ROLE_ADMIN`), declarative transactions with Spring Data JPA/Hibernate, and Flyway database migrations.
+- **Backend Engineering**: Layered architecture, RESTful API design with Spring MVC, own user accounts with short-lived JWT access tokens and rotating HttpOnly refresh tokens, owner-scoped object-level authorization, role-based admin access (`ROLE_USER`, `ROLE_ADMIN`), Redis rate limits and content-sniffed uploads ([ADR-0009](docs/adr/0009-security-tokens-ownership-limits.md)), declarative transactions with Spring Data JPA/Hibernate, and Flyway database migrations.
 - **Distributed Systems**: Asynchronous event-driven pipeline powered by Apache Kafka, KRaft cluster mode, partition keying for per-document ordering, consumer groups for horizontal scale-out, and eventual consistency.
 - **Enterprise Reliability & Fault Isolation**:
   - **Transactional Outbox Pattern**: Eliminates dual-write vulnerabilities between PostgreSQL and Kafka by atomically persisting events and dispatching them via a scheduled outbox relay.
@@ -27,7 +27,7 @@ DocPilot was designed to showcase production-grade backend engineering and distr
   - **Resilience & Circuit Breaking**: Resilience4j Circuit Breakers and Time Limiters isolating external service delivery (SMTP / X API) from core operations.
   - **Dead Letter Queue (DLQ) & Replay Engine**: Automatic error recovery routing exhausted retries to `*.dlq` topics with an administrative REST API for inspection and re-injection.
   - **Optimistic Locking**: Entity versioning (`@Version`) on `Document` and `Communication` guarding against lost updates in concurrent workflows.
-- **Data & Storage**: PostgreSQL 18 with `pgvector` HNSW indexing for cosine similarity retrieval, S3-compatible object storage (AWS SDK v2; RustFS locally, AWS S3 in the cloud) for document files, and Redis for distributed rate limiting and token caching.
+- **Data & Storage**: PostgreSQL 18 with `pgvector` HNSW indexing for cosine similarity retrieval, S3-compatible object storage (AWS SDK v2; RustFS locally, AWS S3 in the cloud) for document files, and Redis for distributed rate limiting.
 - **AI & RAG Integration**: Spring AI `ChatClient` with structured prompt templates, document parsing via Apache Tika, semantic text chunking, OpenAI embeddings, and similarity-grounded content generation.
 - **Cloud Native**: Multi-stage Docker builds producing lightweight Alpine JRE images running as non-root users, Kubernetes manifests with Kustomize, and health/liveness probes tied directly to Spring Boot Actuator.
 - **Full-Stack Observability**: Structured JSON logging via Logstash, Prometheus metrics scraping, custom business metrics via Micrometer, Grafana dashboards, OpenTelemetry distributed tracing with Jaeger, and correlation ID propagation across HTTP headers and Kafka records.
@@ -128,10 +128,13 @@ When running the application, live OpenAPI 3.0 documentation and the interactive
 
 | Tag | HTTP Method | Path | Access | Description |
 |---|---|---|---|---|
-| **Authentication** | `POST` | `/api/v1/auth/login` | Public | Authenticates credentials and issues signed JWT token |
+| **Authentication** | `POST` | `/api/v1/auth/register` | Public | Creates an account (role USER; password ≥ 12 characters) |
+| **Authentication** | `POST` | `/api/v1/auth/login` | Public | Email + password → access token (JSON, 15 min) + refresh token (HttpOnly cookie) |
+| **Authentication** | `POST` | `/api/v1/auth/refresh` | Refresh cookie | Rotates the refresh token, returns a new access token; reusing an old one ends the session |
+| **Authentication** | `POST` | `/api/v1/auth/logout` | Refresh cookie | Revokes the session and clears the cookie |
 | **Authentication** | `GET` | `/api/v1/auth/me` | Authenticated | Retrieves current authenticated user details and roles |
-| **Documents** | `POST` | `/api/v1/documents` | Authenticated | Uploads document to S3 object storage and enqueues Kafka outbox event |
-| **Documents** | `GET` | `/api/v1/documents` | Authenticated | Lists documents, newest first, paginated (`page`, `size`) |
+| **Documents** | `POST` | `/api/v1/documents` | Authenticated | Uploads a PDF/DOCX/TXT (type detected from content, ≤ 10 MB) to S3 object storage and enqueues Kafka outbox event |
+| **Documents** | `GET` | `/api/v1/documents` | Authenticated | Lists the caller's documents, newest first, paginated (`page`, `size`) |
 | **Documents** | `GET` | `/api/v1/documents/{id}` | Authenticated | Retrieves document processing status and metadata |
 | **Documents** | `GET` | `/api/v1/documents/{id}/activities` | Authenticated | Chronological audit trail of document lifecycle events |
 | **Documents** | `GET` | `/api/v1/documents/{id}/events` | Authenticated | Server-Sent Events: snapshot + live status changes |
@@ -169,9 +172,16 @@ Start all 10 services (API, Worker, PostgreSQL + pgvector, Kafka KRaft, Kafka-UI
 git clone https://github.com/docpilot/docpilot.git
 cd docpilot
 
-# 2. Build and launch all services in detached mode
+# 2. Create .env with random local secrets (git-ignored; never overwritten)
+scripts/init-env.sh        # or: make env
+
+# 3. Build and launch all services in detached mode
 docker compose up -d --build
 ```
+
+Every document and communication belongs to the user who uploaded it; other users get 404 for it, admins included. The first administrator is created from `DOCPILOT_BOOTSTRAP_ADMIN_EMAIL` / `DOCPILOT_BOOTSTRAP_ADMIN_PASSWORD` in `.env`.
+
+> Upgrading an existing Compose stack: Postgres and RustFS volumes keep the passwords they were created with (formerly `docpilot_secret` / `docpilot_storage_secret`). Put those values into `.env`, or recreate the volumes with `docker compose down -v`.
 
 Verify all containers are up and healthy:
 
@@ -184,14 +194,15 @@ docker compose ps
 | Service | Host Port | Purpose | UI / Health URL |
 |---|---|---|---|
 | **docpilot-api** | `8080` | Core REST API & Swagger UI | [http://localhost:8080/swagger-ui.html](http://localhost:8080/swagger-ui.html) |
+| **docpilot-api management** | `8090` (127.0.0.1 only) | Actuator: health, Prometheus metrics | [http://localhost:8090/actuator/health](http://localhost:8090/actuator/health) |
 | **docpilot-worker** | `8081` | Asynchronous Kafka Worker & RAG | [http://localhost:8081/actuator/health](http://localhost:8081/actuator/health) |
-| **PostgreSQL** | `5432` | PostgreSQL + pgvector database | `localhost:5432` (`docpilot`/`docpilot_secret`) |
+| **PostgreSQL** | `5432` | PostgreSQL + pgvector database | `localhost:5432` (`docpilot` / `POSTGRES_PASSWORD` from `.env`) |
 | **Apache Kafka** | `9092` | Event Streaming Platform (KRaft) | `localhost:9092` |
 | **Kafka UI** | `8085` | Topic & Consumer Group Console | [http://localhost:8085](http://localhost:8085) |
 | **Redis** | `6379` | Distributed Cache & Rate Limiting | `redis-cli -p 6379 ping` |
 | **Object storage (S3 API)** | `9000` | RustFS, S3-compatible | [http://localhost:9000/health](http://localhost:9000/health) |
-| **Object storage console** | `9001` | RustFS web console | [http://localhost:9001](http://localhost:9001) (`docpilot`/`docpilot_storage_secret`) |
-| **Grafana** | `3000` | Metric Visualizations & Dashboards | [http://localhost:3000](http://localhost:3000) (`admin`/`admin`) |
+| **Object storage console** | `9001` | RustFS web console | [http://localhost:9001](http://localhost:9001) (`DOCPILOT_STORAGE_ACCESS_KEY` / `DOCPILOT_STORAGE_SECRET_KEY` from `.env`) |
+| **Grafana** | `3000` | Metric Visualizations & Dashboards | [http://localhost:3000](http://localhost:3000) (`admin` / `GRAFANA_ADMIN_PASSWORD` from `.env`; anonymous viewers allowed) |
 | **Prometheus** | `9090` | Timeseries Metrics Scraper | [http://localhost:9090](http://localhost:9090) |
 | **Jaeger** | `16686` | Distributed Tracing Dashboard | [http://localhost:16686](http://localhost:16686) |
 
@@ -202,7 +213,7 @@ docker compose ps
 If you wish to run the Spring Boot applications directly via Gradle with active debugger support:
 
 ```bash
-# 1. Start backing infrastructure services only
+# 1. Start backing infrastructure services only (creates .env first if missing)
 make up-infra
 # Or: docker compose up -d postgres kafka kafka-ui redis object-storage jaeger prometheus grafana
 
@@ -213,7 +224,7 @@ make up-infra
 ./gradlew :apps:worker:bootRun
 ```
 
-Both applications will bind to `localhost:8080` and `localhost:8081` using the `local` Spring profile.
+Both applications will bind to `localhost:8080` and `localhost:8081` using the `local` Spring profile, which reads the secrets from `.env` (the API's actuator is on `localhost:8090`).
 
 ---
 
@@ -221,18 +232,20 @@ Both applications will bind to `localhost:8080` and `localhost:8081` using the `
 
 Once the stack is running, execute this step-by-step walkthrough to test the entire lifecycle:
 
-### 1. Authenticate (Obtain JWT)
-
-Pre-configured credentials:
-- **Regular User**: `user` / `password`
-- **Administrator**: `admin` / `password`
+### 1. Register and log in
 
 ```bash
-TOKEN=$(curl -s -X POST http://localhost:8080/api/v1/auth/login \
+curl -s -X POST http://localhost:8080/api/v1/auth/register \
   -H "Content-Type: application/json" \
-  -d '{"username": "user", "password": "password"}' | jq -r '.token')
+  -d '{"email": "me@example.com", "password": "a-long-password", "displayName": "Me"}' | jq .
 
-echo "Acquired JWT: $TOKEN"
+# The access token comes back in JSON; the refresh token is an HttpOnly cookie (kept in cookies.txt here)
+TOKEN=$(curl -s -c cookies.txt -X POST http://localhost:8080/api/v1/auth/login \
+  -H "Content-Type: application/json" \
+  -d '{"email": "me@example.com", "password": "a-long-password"}' | jq -r '.accessToken')
+
+# After 15 minutes: get a new access token (the cookie is rotated)
+TOKEN=$(curl -s -b cookies.txt -c cookies.txt -X POST http://localhost:8080/api/v1/auth/refresh | jq -r '.accessToken')
 ```
 
 ### 2. Upload a Document
@@ -377,9 +390,10 @@ kubectl get pods -n docpilot -w
 When unrecoverable errors occur or retry policies exhaust, messages route to Dead Letter Queues (`document.uploaded.dlq`, `communication.requested.dlq`, `communication.approved.dlq`, ...). Administrators can inspect and replay them via the REST API:
 
 ```bash
+source .env   # bootstrap admin credentials
 ADMIN_TOKEN=$(curl -s -X POST http://localhost:8080/api/v1/auth/login \
   -H "Content-Type: application/json" \
-  -d '{"username": "admin", "password": "password"}' | jq -r '.token')
+  -d "{\"email\": \"$DOCPILOT_BOOTSTRAP_ADMIN_EMAIL\", \"password\": \"$DOCPILOT_BOOTSTRAP_ADMIN_PASSWORD\"}" | jq -r '.accessToken')
 
 # 1. Inspect uncommitted DLQ messages
 curl -s -X GET "http://localhost:8080/api/v1/admin/dlq/messages?topic=document.uploaded.dlq&max=20" \
@@ -402,6 +416,7 @@ curl -s -X POST "http://localhost:8080/api/v1/admin/dlq/replay" \
 
 | Command | Action |
 |---|---|
+| `make env` | Create `.env` with random local secrets (`scripts/init-env.sh`; never overwrites) |
 | `make up` | Start full Docker Compose stack |
 | `make up-build` | Rebuild application images and start full Docker Compose stack |
 | `make up-infra` | Start infrastructure services only (Postgres, Kafka, Redis, object storage, Jaeger, Prometheus, Grafana) |
@@ -409,6 +424,6 @@ curl -s -X POST "http://localhost:8080/api/v1/admin/dlq/replay" \
 | `make ps` | Check health and status of all containers |
 | `make logs` | Follow aggregate logs from all containers |
 | `make test` | Run test suite across all subprojects |
-| `make k8s-apply` | Apply Kubernetes manifests to current cluster context |
+| `make k8s-apply` | Apply Kubernetes manifests (kustomize; needs `k8s/secrets.env`, copy it from `k8s/secrets.env.example`) |
 | `make k8s-delete` | Delete Kubernetes resources |
 | `make check-db` | Inspect PostgreSQL connectivity and pgvector extension status |

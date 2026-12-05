@@ -6,24 +6,23 @@ spring:
       ddl-auto: validate
   flyway:
     enabled: true
+    # db/testdata (persistence test fixtures): afterMigrate callback with the fixture document owner
+    locations: classpath:db/migration,classpath:db/testdata
   kafka:
     bootstrap-servers: localhost:9092
 
 docpilot:
   security:
     jwt:
-      secret: docpilot-test-secret-jwt-key-for-portfolio-authentication-must-be-at-least-256-bits-long
-      expiration-ms: 86400000
-    users:
-      - username: testuser
-        password: password
-        roles:
-          - USER
-      - username: testadmin
-        password: password
-        roles:
-          - USER
-          - ADMIN
+      # Test-only signing secret (tests never talk to a real deployment)
+      secret: docpilot-test-only-signing-secret-0123456789abcdef
+    refresh-token:
+      cookie-secure: false
+    cors:
+      allowed-origins: http://localhost:5173
+  rate-limit:
+    # Tests run without Redis; RateLimitIntegrationTest enables limiting with a Redis container
+    enabled: false
   kafka:
     lag-monitor:
       enabled: false
@@ -44,6 +43,9 @@ docpilot:
 
 
 management:
+  server:
+    # Same port as the application, so MockMvc reaches actuator
+    port:
   health:
     redis:
       # Tests run without Redis (the rate limiter fails open); the Redis-backed limiter

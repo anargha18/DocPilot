@@ -167,7 +167,7 @@ class DeliveryChannelIntegrationTest {
     }
 
     private Document createDocument(String filename) {
-        Document doc = DomainFixtures.ready(Document.uploaded(filename, "documents/" + UUID.randomUUID() + "/" + filename, "application/pdf", 1024L, null, null));
+        Document doc = DomainFixtures.ready(Document.uploaded(DomainFixtures.FIXTURE_OWNER_ID, filename, "documents/" + UUID.randomUUID() + "/" + filename, "application/pdf", 1024L, null, null));
         return documentRepository.save(doc);
     }
 

@@ -27,16 +27,18 @@ public class JwtAuthenticationEntryPoint implements AuthenticationEntryPoint {
     public void commence(HttpServletRequest request,
                          HttpServletResponse response,
                          AuthenticationException authException) throws IOException {
-        log.warn("Unauthorized access attempt to [{} {}]: {}", request.getMethod(), request.getRequestURI(), authException.getMessage());
+        log.debug("Unauthenticated request to [{} {}]: {}", request.getMethod(), request.getRequestURI(), authException.getMessage());
 
         response.setStatus(HttpStatus.UNAUTHORIZED.value());
+        // RFC 6750: tell clients which scheme is expected; no details on why the token was rejected
+        response.setHeader("WWW-Authenticate", "Bearer");
         response.setContentType(MediaType.APPLICATION_JSON_VALUE);
 
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("timestamp", Instant.now().toString());
         body.put("status", HttpStatus.UNAUTHORIZED.value());
         body.put("error", "Unauthorized");
-        body.put("message", authException.getMessage() != null ? authException.getMessage() : "Full authentication is required to access this resource");
+        body.put("message", "A valid access token is required");
         body.put("path", request.getRequestURI());
 
         objectMapper.writeValue(response.getOutputStream(), body);

@@ -15,6 +15,12 @@ import java.util.UUID;
  */
 public final class DomainFixtures {
 
+    /**
+     * Owner of fixture documents. Integration tests on PostgreSQL get this account from the Flyway callback
+     * {@code db/testdata/afterMigrate.sql} (persistence test fixtures), so documents satisfy the owner foreign key.
+     */
+    public static final UUID FIXTURE_OWNER_ID = UUID.fromString("00000000-0000-0000-0000-0000000000f1");
+
     private DomainFixtures() {
     }
 
@@ -23,12 +29,20 @@ public final class DomainFixtures {
     }
 
     public static Document uploadedDocument(String filename) {
-        return Document.uploaded(filename, "documents/" + UUID.randomUUID() + "/" + filename, "text/plain", 128,
+        return uploadedDocument(FIXTURE_OWNER_ID, filename);
+    }
+
+    public static Document uploadedDocument(UUID ownerId, String filename) {
+        return Document.uploaded(ownerId, filename, "documents/" + UUID.randomUUID() + "/" + filename, "text/plain", 128,
                 null, "corr-" + UUID.randomUUID());
     }
 
     public static Document processingDocument() {
-        Document document = uploadedDocument();
+        return processingDocument(FIXTURE_OWNER_ID);
+    }
+
+    public static Document processingDocument(UUID ownerId) {
+        Document document = uploadedDocument(ownerId, "report.txt");
         document.startProcessing();
         return document;
     }
@@ -38,7 +52,15 @@ public final class DomainFixtures {
     }
 
     public static Document readyDocument(String filename) {
-        Document document = uploadedDocument(filename);
+        return readyDocument(FIXTURE_OWNER_ID, filename);
+    }
+
+    public static Document readyDocument(UUID ownerId) {
+        return readyDocument(ownerId, "report.txt");
+    }
+
+    public static Document readyDocument(UUID ownerId, String filename) {
+        Document document = uploadedDocument(ownerId, filename);
         document.startProcessing();
         document.markReady();
         return document;
@@ -81,7 +103,7 @@ public final class DomainFixtures {
     }
 
     public static Communication approved(Communication draft) {
-        draft.approve(Instant.now());
+        draft.approve(Instant.now(), FIXTURE_OWNER_ID);
         return draft;
     }
 

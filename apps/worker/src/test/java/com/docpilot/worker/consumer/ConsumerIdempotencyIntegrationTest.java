@@ -158,7 +158,7 @@ class ConsumerIdempotencyIntegrationTest {
         String content = "DocPilot Q4 Strategy: Scaling distributed processing and AI content automation.";
         String storageKey = storageService.upload(filename, content.getBytes(StandardCharsets.UTF_8), "text/plain");
 
-        Document doc = Document.uploaded(filename, storageKey, "text/plain", (long) content.length(), null, null);
+        Document doc = Document.uploaded(DomainFixtures.FIXTURE_OWNER_ID, filename, storageKey, "text/plain", (long) content.length(), null, null);
         doc = documentRepository.save(doc);
         UUID docId = doc.getId();
 
@@ -212,7 +212,7 @@ class ConsumerIdempotencyIntegrationTest {
     @DisplayName("DOD Idempotency 2: Replaying content.approved twice for EMAIL to EmailDeliveryConsumer results in NO duplicate email and NO duplicate DB write")
     void shouldEnforceIdempotencyForEmailDeliveryConsumer() throws Exception {
         UUID eventId = UUID.randomUUID();
-        Document doc = DomainFixtures.ready(Document.uploaded("q4-email-announcement.pdf", "documents/" + UUID.randomUUID() + "/email.pdf", "application/pdf", 1024L, null, null));
+        Document doc = DomainFixtures.ready(Document.uploaded(DomainFixtures.FIXTURE_OWNER_ID, "q4-email-announcement.pdf", "documents/" + UUID.randomUUID() + "/email.pdf", "application/pdf", 1024L, null, null));
         doc = documentRepository.save(doc);
 
         String emailContent = "Subject: Q4 Milestone Reached\n\nDear Team, we exceeded our Q4 milestones!";
@@ -287,7 +287,7 @@ class ConsumerIdempotencyIntegrationTest {
     @DisplayName("DOD Idempotency 3: Replaying content.approved twice for SOCIAL to SocialMediaDeliveryConsumer results in NO duplicate tweet and NO duplicate DB write")
     void shouldEnforceIdempotencyForSocialMediaDeliveryConsumer() throws Exception {
         UUID eventId = UUID.randomUUID();
-        Document doc = DomainFixtures.ready(Document.uploaded("social-launch.pdf", "documents/" + UUID.randomUUID() + "/social.pdf", "application/pdf", 512L, null, null));
+        Document doc = DomainFixtures.ready(Document.uploaded(DomainFixtures.FIXTURE_OWNER_ID, "social-launch.pdf", "documents/" + UUID.randomUUID() + "/social.pdf", "application/pdf", 512L, null, null));
         doc = documentRepository.save(doc);
 
         String tweetContent = "Announcing DocPilot 2.0 with hardened distributed reliability! #DocPilot #AI";

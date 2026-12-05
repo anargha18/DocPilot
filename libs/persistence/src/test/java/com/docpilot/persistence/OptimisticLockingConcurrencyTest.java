@@ -76,7 +76,7 @@ class OptimisticLockingConcurrencyTest extends PostgresIntegrationTest {
         Communication tx2Comm = communicationRepository.findById(commId).orElseThrow();
 
         // Transaction 1 approves and commits
-        tx1Comm.approve(Instant.now());
+        tx1Comm.approve(Instant.now(), DomainFixtures.FIXTURE_OWNER_ID);
         communicationRepository.saveAndFlush(tx1Comm);
 
         Communication afterTx1 = communicationRepository.findById(commId).orElseThrow();

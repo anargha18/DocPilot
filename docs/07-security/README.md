@@ -1,0 +1,105 @@
+# Security
+
+_As of Phase 5 (2026-12-06). Decision record: [ADR-0009](../adr/0009-security-tokens-ownership-limits.md). Finding: F-11 in the [architecture review](../review/2026-11-22-architecture-review.md). Code: `apps/api/src/main/java/com/docpilot/api/{security,ratelimit,upload}`._
+
+## Authentication
+
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant A as docpilot-api
+    participant DB as PostgreSQL
+    C->>A: POST /api/v1/auth/login {email, password}
+    A->>DB: users (BCrypt check), refresh_tokens INSERT (hash only)
+    A-->>C: 200 {accessToken, expiresIn: 900, user} + Set-Cookie docpilot_refresh (HttpOnly, SameSite=Strict, Path=/api/v1/auth)
+    C->>A: GET /api/v1/documents (Authorization: Bearer accessToken)
+    Note over A: signature, exp, iss, aud checked; no DB lookup
+    C->>A: POST /api/v1/auth/refresh (cookie)
+    A->>DB: lock token row; mark ROTATED; insert successor (same family)
+    A-->>C: 200 {new accessToken} + new cookie
+    C->>A: POST /api/v1/auth/refresh (an OLD cookie)
+    A->>DB: token already rotated -> revoke whole family (REUSE_DETECTED)
+    A-->>C: 401 + cookie cleared
+```
+
+| Item | Value |
+|---|---|
+| Access token | HS256 JWT, 15 min (`DOCPILOT_JWT_ACCESS_TOKEN_TTL`); claims `sub` (user id), `email`, `roles`, `iss=docpilot-api`, `aud=docpilot`, `jti` |
+| Signing secret | `DOCPILOT_JWT_SECRET`, ≥ 32 bytes, required (no default; startup fails without it) |
+| Refresh token | 32 random bytes, SHA-256 stored; TTL 7 days, session max 30 days; rotated on every use; reuse revokes the family |
+| Cookie | `docpilot_refresh`, `HttpOnly`, `SameSite=Strict`, `Path=/api/v1/auth`, `Secure` unless `DOCPILOT_REFRESH_COOKIE_SECURE=false` (local HTTP only) |
+| Passwords | BCrypt (`{bcrypt}` prefix, `DelegatingPasswordEncoder`); 12 characters to 72 bytes |
+| Login errors | Same 401 "Invalid email or password" for wrong password, unknown email and disabled account |
+| Registration | Public, role USER (`DOCPILOT_REGISTRATION_ENABLED=false` turns it off → 403) |
+| First admin | `DOCPILOT_BOOTSTRAP_ADMIN_EMAIL` / `_PASSWORD` at startup, only if that email does not exist |
+
+Clients keep the access token in memory and call `/auth/refresh` when they get a 401 or shortly before `expiresIn`. They must not refresh in parallel: the second concurrent refresh with the same cookie counts as reuse and ends the session. Browsers subscribe to the SSE stream with a fetch-based client that sends the `Authorization` header; tokens never go into URLs.
+
+Logout revokes the session's refresh tokens and clears the cookie. An access token already issued stays valid until it expires (≤ 15 min); the same applies when an account is disabled.
+
+## Authorization
+
+| Who | Can |
+|---|---|
+| Anyone | `POST /api/v1/auth/{register,login,refresh,logout}`, Swagger UI |
+| USER | Own documents and their communications, activities, revisions, event stream |
+| ADMIN | Everything a USER can on their **own** data, plus `/api/v1/admin/**` (DLQ) |
+| Management port 8090 | Actuator (health, Prometheus), no authentication. Not exposed publicly: Compose binds it to 127.0.0.1, k8s uses a ClusterIP Service. The main port serves no actuator endpoints. If `MANAGEMENT_SERVER_PORT` is set to the main port (tests do this), `health`/`info` are public there and every other actuator endpoint needs ADMIN |
+
+- **Object level:** services get the caller's id from the controller (`AuthenticatedUser`) and only use owner-scoped queries (`findByIdAndOwnerId`, `CommunicationRepository.findByIdAndOwner`). Another user's resource is **404**, so ids cannot be probed. Admins have no implicit access to users' data.
+- **Enforced by tests:** `OwnershipIntegrationTest` (every endpoint as a second user), ArchUnit (no `SecurityContextHolder` in controllers/services; no unscoped `findById` in services).
+- **Default deny:** routes not listed in `SecurityConfig` are rejected.
+- **Who did what:** `audit_events.actor` (email) + `actor_id`; `communications.approved_by`.
+
+## Rate limits
+
+Redis fixed window (atomic Lua `INCR` + `PEXPIRE`), checked after authentication. Over the limit: **429** with `Retry-After`; metric `docpilot.ratelimit.rejected{rule}`.
+
+| Rule | Key | Default |
+|---|---|---|
+| `auth` | client IP, all `POST /api/v1/auth/**` | 20 / minute |
+| `login` | email | 10 / 15 minutes |
+| `upload` | user | 30 / hour |
+| `generation` | user (new drafts + retries) | 60 / hour |
+| `api` | user, every `/api/**` call | 300 / minute |
+
+Configured under `docpilot.rate-limit.*`; `DOCPILOT_RATE_LIMIT_ENABLED=false` turns it off. If Redis fails, requests are allowed for 10 s before the next attempt (`docpilot.ratelimit.errors`). The client IP is the TCP peer; behind a proxy, `X-Forwarded-For` handling is configured with the Ingress (Phase 8).
+
+## Uploads
+
+- ≤ 10 MB (Spring multipart limit and validator) → otherwise **413**.
+- Type from the bytes (Apache Tika), not from `Content-Type` or the extension: `application/pdf`, `text/plain`, DOCX (an OOXML/ZIP container with a `.docx` name). Anything else → **415**. The detected type is stored.
+- Filename: last path segment, control/reserved characters replaced, leading dots removed, length limited.
+
+## HTTP hardening
+- CORS: only `DOCPILOT_CORS_ALLOWED_ORIGINS` (default `http://localhost:5173`), credentials allowed, wildcards rejected at startup.
+- Errors: JSON body, generic message for 500, no stack traces or exception messages (`server.error.include-*: never`); 401 responses carry `WWW-Authenticate: Bearer`.
+- Stateless: no HTTP session; CSRF protection is off because API calls authenticate with a header, and the only cookie is `SameSite=Strict` and scoped to `/api/v1/auth`.
+
+## Secrets
+
+| Where | Source |
+|---|---|
+| Local / Compose | `.env` (git-ignored), created by `scripts/init-env.sh` (`make env`) with random values; Compose refuses to start when a variable is missing; Spring's `local` profile imports the same file |
+| Kubernetes | kustomize `secretGenerator` from git-ignored `k8s/secrets.env` (template `k8s/secrets.env.example`) |
+| Tests | Fixed test-only values in `application-test.yml` |
+
+Variables: `POSTGRES_PASSWORD`, `DOCPILOT_STORAGE_ACCESS_KEY`, `DOCPILOT_STORAGE_SECRET_KEY`, `DOCPILOT_JWT_SECRET`, `DOCPILOT_BOOTSTRAP_ADMIN_EMAIL`, `DOCPILOT_BOOTSTRAP_ADMIN_PASSWORD`, `GRAFANA_ADMIN_PASSWORD`, `OPENAI_API_KEY`.
+
+Secrets committed before Phase 5 (`docpilot_secret`, the old JWT secret, `password`) remain in git history; treat them as public and rotate them anywhere they were used.
+
+## Threat model (summary)
+
+| Threat | Mitigation | Remaining risk |
+|---|---|---|
+| IDOR: reading or approving another user's document | Owner-scoped queries, 404, tests per endpoint | New endpoints must keep using scoped queries (ArchUnit catches `findById`) |
+| Credential stuffing / password guessing | Login limit per email + auth limit per IP; BCrypt; uniform 401 | Distributed attack under the limits; no lockout or MFA |
+| Stolen access token | 15-min lifetime; audience/issuer checks | Valid until expiry; no deny-list |
+| Stolen refresh token | HttpOnly (no JS access), path-scoped, rotation + reuse detection, absolute 30-day limit | If the thief uses it first and the user never refreshes again, the thief keeps the session until it expires |
+| XSS reading tokens | Refresh token not readable by JS; access token only in memory | XSS can still call the API while the page is open |
+| CSRF | Header-based auth; refresh cookie `SameSite=Strict` | — |
+| Malicious upload (executable, zip bomb disguised) | Content sniffing, 10 MB limit, extraction in the worker | Parser vulnerabilities in Tika/PDFBox (keep dependencies current) |
+| Cost abuse (LLM calls) | Upload and generation limits per user | Many accounts (registration is open) |
+| Leaked secrets in git | No defaults; `.env`/`secrets.env` ignored; startup fails without a JWT secret | History still contains old secrets |
+| Metrics / env exposure | Actuator only on a private management port; ADMIN required if it ever shares the main port | Anyone inside the network can read the management port |
+| Redis outage | Fail open, counted | Limits not enforced during the outage |

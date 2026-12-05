@@ -3,6 +3,8 @@ package com.docpilot.domain;
 import com.docpilot.domain.testsupport.DomainFixtures;
 import org.junit.jupiter.api.Test;
 
+import java.util.UUID;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -65,16 +67,27 @@ class DocumentTest {
         withCorrelation.adoptCorrelationId("other");
         assertThat(withCorrelation.getCorrelationId()).isEqualTo(original);
 
-        Document without = Document.uploaded("a.txt", "key", "text/plain", 1, null, null);
+        Document without = Document.uploaded(DomainFixtures.FIXTURE_OWNER_ID, "a.txt", "key", "text/plain", 1, null, null);
         without.adoptCorrelationId("corr-9");
         assertThat(without.getCorrelationId()).isEqualTo("corr-9");
     }
 
     @Test
     void rejectsInvalidUploads() {
-        assertThatThrownBy(() -> Document.uploaded(" ", "key", "text/plain", 1, null, null))
+        assertThatThrownBy(() -> Document.uploaded(DomainFixtures.FIXTURE_OWNER_ID, " ", "key", "text/plain", 1, null, null))
                 .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> Document.uploaded("a.txt", "key", "text/plain", -1, null, null))
+        assertThatThrownBy(() -> Document.uploaded(DomainFixtures.FIXTURE_OWNER_ID, "a.txt", "key", "text/plain", -1, null, null))
                 .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void everyDocumentHasAnOwner() {
+        UUID owner = UUID.randomUUID();
+        Document document = DomainFixtures.uploadedDocument(owner, "mine.txt");
+        assertThat(document.getOwnerId()).isEqualTo(owner);
+        assertThat(document.isOwnedBy(owner)).isTrue();
+        assertThat(document.isOwnedBy(UUID.randomUUID())).isFalse();
+        assertThatThrownBy(() -> Document.uploaded(null, "a.txt", "key", "text/plain", 1, null, null))
+                .isInstanceOf(NullPointerException.class);
     }
 }

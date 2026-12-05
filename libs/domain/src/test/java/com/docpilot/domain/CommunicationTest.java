@@ -6,6 +6,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
 import java.time.Instant;
+import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -28,7 +29,7 @@ class CommunicationTest {
         assertThat(comm.getBody()).isNull();
         assertThat(comm.getTone()).isEqualTo("formal");
         assertThat(comm.getTargetPlatform()).isNull();
-        assertThatThrownBy(() -> comm.approve(Instant.now())).isInstanceOf(InvalidStateTransitionException.class);
+        assertThatThrownBy(() -> comm.approve(Instant.now(), DomainFixtures.FIXTURE_OWNER_ID)).isInstanceOf(InvalidStateTransitionException.class);
         assertThatThrownBy(() -> comm.completeGeneration("s", "b")).isInstanceOf(InvalidStateTransitionException.class);
 
         comm.startGeneration();
@@ -112,7 +113,7 @@ class CommunicationTest {
         Communication email = DomainFixtures.emailDraft(readyDocument);
         Instant approvedAt = Instant.now();
 
-        email.approve(approvedAt);
+        email.approve(approvedAt, DomainFixtures.FIXTURE_OWNER_ID);
         assertThat(email.getApprovedAt()).isEqualTo(approvedAt);
         assertThatThrownBy(() -> email.edit(null, "late edit")).isInstanceOf(InvalidStateTransitionException.class);
 
@@ -133,11 +134,11 @@ class CommunicationTest {
     @Test
     void approvingTwiceOrAfterRejectionFails() {
         Communication approved = DomainFixtures.approved(DomainFixtures.emailDraft(readyDocument));
-        assertThatThrownBy(() -> approved.approve(Instant.now())).hasMessageContaining("already been approved");
+        assertThatThrownBy(() -> approved.approve(Instant.now(), DomainFixtures.FIXTURE_OWNER_ID)).hasMessageContaining("already been approved");
 
         Communication rejected = DomainFixtures.emailDraft(readyDocument);
         rejected.reject();
-        assertThatThrownBy(() -> rejected.approve(Instant.now())).isInstanceOf(InvalidStateTransitionException.class);
+        assertThatThrownBy(() -> rejected.approve(Instant.now(), DomainFixtures.FIXTURE_OWNER_ID)).isInstanceOf(InvalidStateTransitionException.class);
         assertThatThrownBy(rejected::reject).hasMessageContaining("already been rejected");
     }
 
@@ -156,5 +157,15 @@ class CommunicationTest {
                 assertThat(from.canTransitionTo(to)).isFalse();
             }
         }
+    }
+
+    @Test
+    void approvalRecordsTheApprover() {
+        Communication draft = DomainFixtures.emailDraft(DomainFixtures.readyDocument());
+        UUID approver = UUID.randomUUID();
+        draft.approve(Instant.now(), approver);
+        assertThat(draft.getApprovedBy()).isEqualTo(approver);
+        assertThatThrownBy(() -> DomainFixtures.socialDraft(DomainFixtures.readyDocument()).approve(Instant.now(), null))
+                .isInstanceOf(NullPointerException.class);
     }
 }

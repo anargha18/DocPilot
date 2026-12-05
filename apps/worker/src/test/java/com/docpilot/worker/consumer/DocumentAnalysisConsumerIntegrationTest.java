@@ -103,7 +103,7 @@ class DocumentAnalysisConsumerIntegrationTest {
 
         String storageKey = storageService.upload(filename, contentText.getBytes(StandardCharsets.UTF_8), "text/plain");
 
-        Document doc = Document.uploaded(filename, storageKey, "text/plain", (long) contentText.length(), null, null);
+        Document doc = Document.uploaded(DomainFixtures.FIXTURE_OWNER_ID, filename, storageKey, "text/plain", (long) contentText.length(), null, null);
         doc = documentRepository.save(doc);
         UUID docId = doc.getId();
 
@@ -167,7 +167,7 @@ class DocumentAnalysisConsumerIntegrationTest {
         UUID eventId = UUID.randomUUID();
         String filename = "corrupted-dlq-fail.pdf";
 
-        Document doc = Document.uploaded(filename, "documents/" + UUID.randomUUID() + "/nonexistent.pdf", "application/pdf", 256L, null, null);
+        Document doc = Document.uploaded(DomainFixtures.FIXTURE_OWNER_ID, filename, "documents/" + UUID.randomUUID() + "/nonexistent.pdf", "application/pdf", 256L, null, null);
         doc = documentRepository.save(doc);
         UUID docId = doc.getId();
 
@@ -215,7 +215,7 @@ class DocumentAnalysisConsumerIntegrationTest {
 
         String storageKey = storageService.upload(filename, contentText.getBytes(StandardCharsets.UTF_8), "text/plain");
 
-        Document doc = Document.uploaded(filename, storageKey, "text/plain", (long) contentText.length(), null, null);
+        Document doc = Document.uploaded(DomainFixtures.FIXTURE_OWNER_ID, filename, storageKey, "text/plain", (long) contentText.length(), null, null);
         doc = documentRepository.save(doc);
         UUID docId = doc.getId();
 

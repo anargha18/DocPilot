@@ -1,19 +1,48 @@
 # Database Schema
 
-_PostgreSQL 18 + pgvector 0.8. Source of truth: Flyway migrations in `libs/persistence/src/main/resources/db/migration` (V1–V9), applied **only by the API** (F-14). Describes the schema after Phase 4 (2026-12-05). Design decisions: [ADR-0007](../adr/0007-separate-lifecycles-rich-domain-model.md), [ADR-0008](../adr/0008-async-generation-sse-modules-observation.md)._
+_PostgreSQL 18 + pgvector 0.8. Source of truth: Flyway migrations in `libs/persistence/src/main/resources/db/migration` (V1–V10), applied **only by the API** (F-14). Describes the schema after Phase 5 (2026-12-06). Design decisions: [ADR-0007](../adr/0007-separate-lifecycles-rich-domain-model.md), [ADR-0008](../adr/0008-async-generation-sse-modules-observation.md), [ADR-0009](../adr/0009-security-tokens-ownership-limits.md)._
 
 ## Entity relationship diagram
 
 ```mermaid
 erDiagram
+    users ||--o{ documents : "owns (FK)"
+    users ||--o{ refresh_tokens : "sessions (FK, cascade)"
+    users |o--o{ communications : "approved_by (FK)"
     documents ||--o| document_analyses : "has (1:1)"
     documents ||--o{ communications : "has (1:N)"
     documents ||--o{ document_chunks : "embedded as (FK, cascade)"
     documents ||--o{ audit_events : "audit trail (FK, cascade)"
     communications ||--|{ communication_revisions : "versions (FK, cascade)"
 
+    users {
+        uuid id PK
+        varchar email "UNIQUE, stored lower-case (CHECK)"
+        varchar password_hash "{bcrypt}..."
+        varchar display_name
+        varchar role "USER|ADMIN"
+        boolean enabled
+        timestamptz last_login_at
+        bigint version "optimistic lock"
+        timestamptz created_at
+        timestamptz updated_at
+    }
+    refresh_tokens {
+        uuid id PK
+        uuid user_id FK "ON DELETE CASCADE"
+        uuid family_id "one login session"
+        varchar token_hash "SHA-256, UNIQUE"
+        timestamptz issued_at
+        timestamptz expires_at "<= session_expires_at"
+        timestamptz session_expires_at "absolute session end"
+        timestamptz revoked_at
+        varchar revoked_reason "ROTATED|LOGOUT|REUSE_DETECTED|USER_DISABLED"
+        uuid replaced_by
+        bigint version "optimistic lock"
+    }
     documents {
         uuid id PK
+        uuid owner_id FK "NOT NULL"
         varchar filename
         varchar storage_key
         varchar content_type
@@ -49,6 +78,7 @@ erDiagram
         varchar status "REQUESTED|GENERATING|GENERATION_FAILED|DRAFT|APPROVED|REJECTED|SENDING|SENT|FAILED"
         int edit_count "0..1 (CHECK)"
         timestamptz approved_at
+        uuid approved_by FK "NULL before Phase 5"
         timestamptz sent_at
         varchar destination
         varchar external_id "provider message/post id"
@@ -74,7 +104,8 @@ erDiagram
         varchar entity_type "DOCUMENT|COMMUNICATION"
         uuid entity_id
         varchar action "CHECK: 11 actions"
-        varchar actor "username or system"
+        varchar actor "email at the time, or system"
+        uuid actor_id "user id; NULL = system; no FK"
         text summary
         jsonb payload
         varchar correlation_id
@@ -109,7 +140,7 @@ erDiagram
     }
 ```
 
-`outbox_events` and `processed_events` are infrastructure tables without foreign keys.
+`outbox_events` and `processed_events` are infrastructure tables without foreign keys. `audit_events.actor_id` has no foreign key on purpose: the audit trail outlives accounts.
 
 ## Lifecycles
 
@@ -151,6 +182,8 @@ The transitions are enforced by `Document` and `Communication` (`InvalidStateTra
 - `communications.edit_count BETWEEN 0 AND 1`; `communication_revisions (communication_id, revision_number)` unique.
 - `communications.body` may be NULL only while the text is not generated yet (`chk_communication_body`).
 - `processed_events` primary key `(consumer_name, event_id)`; claims use `INSERT ... ON CONFLICT DO NOTHING`.
+- `users.email` is unique and must equal `lower(btrim(email))`, so uniqueness is case-insensitive.
+- `refresh_tokens`: `expires_at <= session_expires_at`; `revoked_at` and `revoked_reason` are set together.
 
 ## Migrations
 
@@ -165,9 +198,11 @@ The transitions are enforced by `Document` and `Communication` (`InvalidStateTra
 | V7 | Outbox relay bookkeeping (`published_at`, `attempts`, `last_error`), partial indexes; `SENDING` communication status |
 | V8 | Phase 3 redesign: separate lifecycles, `checksum_sha256`/`failure_reason`, `key_facts`, structured communications + `communication_revisions`, `audit_events` (replaces `activity_logs`), `document_chunks` (replaces `vector_store`), composite key for `processed_events`, outbox `published` flag dropped. Existing rows are converted. |
 | V9 | Phase 4: asynchronous generation (`REQUESTED/GENERATING/GENERATION_FAILED`, nullable `body` with CHECK, `tone`, `target_platform`, `generation_attempts`), `COMMUNICATION_REQUESTED` audit action, `documents.trace_parent` dropped (trace context travels with outbox rows), unpublished outbox rows moved to the renamed topics. |
+| V10 | Phase 5: `users`, `refresh_tokens`, `documents.owner_id` (NOT NULL FK; existing documents go to a disabled placeholder account `legacy-owner@docpilot.invalid`, created only if documents exist), `communications.approved_by`, `audit_events.actor_id`, `actor` widened to 320. `documents(created_at)` index replaced by `(owner_id, created_at DESC)`. |
 
 ## Indexes
-- `documents(status)`, `documents(created_at DESC)`, `documents(correlation_id)`
+- `documents(status)`, `documents(owner_id, created_at DESC)` (per-owner lists), `documents(correlation_id)`
+- `users` unique `email`; `refresh_tokens` unique `token_hash`, `(family_id)`, `(user_id)`, `(session_expires_at)` (purge)
 - `communications(document_id, type)`, `communications(status)`, `communications(correlation_id)`
 - `audit_events(document_id, id)`, `audit_events(entity_type, entity_id, id)`
 - `document_chunks` HNSW on `embedding vector_cosine_ops`; unique `(document_id, chunk_index)` also serves lookups by document
@@ -177,6 +212,7 @@ The transitions are enforced by `Document` and `Communication` (`InvalidStateTra
 ## Retention
 - Published outbox rows: `docpilot.outbox.retention` (default 7 days).
 - Processed-event markers: `docpilot.idempotency.retention` (default 30 days, longer than Kafka's default 7-day log retention).
+- Refresh tokens: rows whose session ended are deleted daily (`docpilot.security.refresh-token.purge-cron`).
 
 ## Rules
 - Never edit an applied migration; add a new `V<n>__*.sql`.

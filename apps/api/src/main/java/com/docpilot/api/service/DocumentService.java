@@ -6,6 +6,8 @@ import com.docpilot.api.dto.DocumentEventsSnapshot;
 import com.docpilot.api.dto.DocumentResponse;
 import com.docpilot.api.dto.PageResponse;
 import com.docpilot.api.events.DocumentEventStream;
+import com.docpilot.api.upload.UploadValidator;
+import com.docpilot.api.upload.UploadValidator.ValidatedUpload;
 import com.docpilot.persistence.audit.AuditTrail;
 import com.docpilot.domain.AuditAction;
 import com.docpilot.domain.Document;
@@ -30,8 +32,6 @@ import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.multipart.MultipartFile;
 import tools.jackson.databind.ObjectMapper;
 
-import java.io.IOException;
-import java.io.UncheckedIOException;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
@@ -39,6 +39,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
+/**
+ * Documents of the calling user. Every method takes the owner's id and only sees that user's documents: another
+ * user's document is reported as not found (404), so ids cannot be probed (F-11).
+ */
 @Slf4j
 @Service
 public class DocumentService {
@@ -52,6 +56,7 @@ public class DocumentService {
     private final AuditTrail auditTrail;
     private final OutboxWriter outboxWriter;
     private final StorageService storageService;
+    private final UploadValidator uploadValidator;
     private final PipelineObservations observations;
     private final TransactionTemplate transactionTemplate;
     private final ObjectMapper objectMapper;
@@ -63,6 +68,7 @@ public class DocumentService {
                            AuditTrail auditTrail,
                            OutboxWriter outboxWriter,
                            StorageService storageService,
+                           UploadValidator uploadValidator,
                            PipelineObservations observations,
                            PlatformTransactionManager transactionManager,
                            ObjectMapper objectMapper) {
@@ -74,45 +80,39 @@ public class DocumentService {
         this.outboxWriter = outboxWriter;
         this.objectMapper = objectMapper;
         this.storageService = storageService;
+        this.uploadValidator = uploadValidator;
         this.observations = observations;
         this.transactionTemplate = new TransactionTemplate(transactionManager);
     }
 
     /**
-     * Uploads the file to object storage, then records the document, audit event and {@code document.uploaded}
-     * outbox event in one transaction. The external upload is deliberately outside the transaction: a failed upload
-     * creates no rows, and a failed commit leaves at most an orphaned object (harmless, cleanable).
+     * Validates the file (size, type by content, file name), uploads it to object storage, then records the
+     * document, audit event and {@code document.uploaded} outbox event in one transaction. The external upload is
+     * deliberately outside the transaction: a failed upload creates no rows, and a failed commit leaves at most an
+     * orphaned object (harmless, cleanable).
      */
-    public DocumentResponse uploadDocument(MultipartFile file) {
-        if (file == null || file.isEmpty()) {
-            throw new IllegalArgumentException("Cannot upload an empty file");
-        }
+    public DocumentResponse uploadDocument(UUID ownerId, MultipartFile file) {
+        ValidatedUpload upload = uploadValidator.validate(file);
         String correlationId = CorrelationContext.getOrGenerateCorrelationId(null);
-        return observations.stage("upload", null, () -> upload(file, correlationId));
+        return observations.stage("upload", null, () -> upload(ownerId, upload, correlationId));
     }
 
-    private DocumentResponse upload(MultipartFile file, String correlationId) {
-        String originalFilename = file.getOriginalFilename() != null ? file.getOriginalFilename() : "unnamed";
-        String contentType = file.getContentType() != null ? file.getContentType() : "application/octet-stream";
-        byte[] content;
-        try {
-            content = file.getBytes();
-        } catch (IOException e) {
-            throw new UncheckedIOException("Failed to read uploaded file contents", e);
-        }
+    private DocumentResponse upload(UUID ownerId, ValidatedUpload upload, String correlationId) {
+        String filename = upload.filename();
+        String contentType = upload.contentType();
 
         // 1. Object storage (throws StorageException if unavailable; no silent fallback, F-04)
-        String storageKey = storageService.upload(originalFilename, content, contentType);
-        String checksum = sha256(content);
+        String storageKey = storageService.upload(filename, upload.content(), contentType);
+        String checksum = sha256(upload.content());
 
         // 2. Database rows + outbox event, atomically
         Document document = transactionTemplate.execute(status -> {
-            Document saved = documentRepository.save(Document.uploaded(originalFilename, storageKey, contentType,
-                    file.getSize(), checksum, correlationId));
+            Document saved = documentRepository.save(Document.uploaded(ownerId, filename, storageKey, contentType,
+                    upload.size(), checksum, correlationId));
 
-            auditTrail.document(saved, AuditAction.DOCUMENT_UPLOADED, "Document uploaded: " + originalFilename,
-                    Map.of("filename", originalFilename, "contentType", contentType,
-                            "fileSize", file.getSize(), "checksumSha256", checksum));
+            auditTrail.document(saved, AuditAction.DOCUMENT_UPLOADED, "Document uploaded: " + filename,
+                    Map.of("filename", filename, "contentType", contentType,
+                            "fileSize", upload.size(), "checksumSha256", checksum));
 
             outboxWriter.append("DOCUMENT", saved.getId().toString(), KafkaTopics.DOCUMENT_UPLOADED,
                     eventId -> DocumentUploadedEvent.builder()
@@ -129,32 +129,29 @@ public class DocumentService {
             return saved;
         });
 
-        log.info("Document [{}] uploaded and document.uploaded event queued (correlationId: {})",
-                document.getId(), correlationId);
+        log.info("Document [{}] uploaded by [{}] and document.uploaded event queued (correlationId: {})",
+                document.getId(), ownerId, correlationId);
         return DocumentResponse.from(document);
     }
 
     @Transactional(readOnly = true)
-    public DocumentResponse getDocument(UUID id) {
-        Document document = documentRepository.findById(id)
-                .orElseThrow(() -> new NotFoundException("Document", id));
-        return DocumentResponse.from(document);
+    public DocumentResponse getDocument(UUID ownerId, UUID id) {
+        return DocumentResponse.from(loadOwned(ownerId, id));
     }
 
     @Transactional(readOnly = true)
-    public PageResponse<DocumentResponse> listDocuments(int page, int size) {
+    public PageResponse<DocumentResponse> listDocuments(UUID ownerId, int page, int size) {
         if (page < 0 || size < 1 || size > MAX_PAGE_SIZE) {
             throw new IllegalArgumentException("page must be >= 0 and size between 1 and " + MAX_PAGE_SIZE);
         }
-        return PageResponse.of(documentRepository.findAll(
+        return PageResponse.of(documentRepository.findByOwnerId(ownerId,
                 PageRequest.of(page, size, Sort.by(Sort.Direction.DESC, "createdAt"))), DocumentResponse::from);
     }
 
     /** Opens the document's event stream, starting with a snapshot of its current state. */
     @Transactional(readOnly = true)
-    public SseEmitter subscribe(UUID documentId) {
-        Document document = documentRepository.findById(documentId)
-                .orElseThrow(() -> new NotFoundException("Document", documentId));
+    public SseEmitter subscribe(UUID ownerId, UUID documentId) {
+        Document document = loadOwned(ownerId, documentId);
         List<CommunicationResponse> communications = communicationRepository.findByDocument_IdOrderByCreatedAtAsc(documentId)
                 .stream().map(CommunicationResponse::from).toList();
         return eventStream.subscribe(documentId,
@@ -162,17 +159,22 @@ public class DocumentService {
     }
 
     @Transactional(readOnly = true)
-    public List<AuditEventResponse> getActivityHistory(UUID documentId) {
+    public List<AuditEventResponse> getActivityHistory(UUID ownerId, UUID documentId) {
         if (documentId == null) {
             throw new IllegalArgumentException("Document ID cannot be null");
         }
-        if (!documentRepository.existsById(documentId)) {
+        if (!documentRepository.existsByIdAndOwnerId(documentId, ownerId)) {
             throw new NotFoundException("Document", documentId);
         }
         return auditEventRepository.findByDocumentIdOrderByIdAsc(documentId)
                 .stream()
                 .map(event -> AuditEventResponse.from(event, objectMapper))
                 .toList();
+    }
+
+    private Document loadOwned(UUID ownerId, UUID documentId) {
+        return documentRepository.findByIdAndOwnerId(documentId, ownerId)
+                .orElseThrow(() -> new NotFoundException("Document", documentId));
     }
 
     private static String sha256(byte[] content) {
