@@ -1,7 +1,7 @@
 package com.docpilot.api.controller;
 
-import com.docpilot.common.domain.ActionType;
-import com.docpilot.common.domain.ActivityLog;
+import com.docpilot.common.domain.AuditAction;
+import com.docpilot.common.domain.AuditEvent;
 import com.docpilot.common.domain.Communication;
 import com.docpilot.common.domain.CommunicationStatus;
 import com.docpilot.common.domain.CommunicationType;
@@ -10,12 +10,15 @@ import com.docpilot.common.domain.DocumentAnalysis;
 import com.docpilot.common.domain.DocumentStatus;
 import com.docpilot.common.domain.OutboxEvent;
 import com.docpilot.common.event.KafkaTopics;
-import com.docpilot.common.repository.ActivityLogRepository;
+import com.docpilot.common.repository.AuditEventRepository;
 import com.docpilot.common.repository.CommunicationRepository;
 import com.docpilot.common.repository.DocumentAnalysisRepository;
 import com.docpilot.common.repository.DocumentRepository;
 import com.docpilot.common.repository.OutboxEventRepository;
 import com.docpilot.common.service.DocumentEmbeddingService;
+import com.docpilot.common.testsupport.DomainFixtures;
+import com.docpilot.common.testsupport.PostgresTestDatabase;
+import org.springframework.context.annotation.Import;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -29,7 +32,6 @@ import org.springframework.security.test.context.support.WithMockUser;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 
-import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 
@@ -46,6 +48,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
 @WithMockUser(username = "testuser", roles = {"USER"})
+@Import(PostgresTestDatabase.class)
 class ContentGenerationIntegrationTest {
 
     @Autowired
@@ -61,7 +64,7 @@ class ContentGenerationIntegrationTest {
     private CommunicationRepository communicationRepository;
 
     @Autowired
-    private ActivityLogRepository activityLogRepository;
+    private AuditEventRepository auditEventRepository;
 
     @Autowired
     private OutboxEventRepository outboxEventRepository;
@@ -74,15 +77,7 @@ class ContentGenerationIntegrationTest {
     private ChatModel chatModel;
 
     private Document createAndAnalyzeDocument(String specificFact) {
-        Document document = Document.builder()
-                .filename("confidential-project-manifest.txt")
-                .storageKey("manifests/project-manifest.txt")
-                .contentType("text/plain")
-                .fileSize(1024L)
-                .uploadTimestamp(Instant.now())
-                .status(DocumentStatus.ANALYZED)
-                .build();
-        document = documentRepository.save(document);
+        Document document = documentRepository.save(DomainFixtures.readyDocument("confidential-project-manifest.txt"));
 
         // Chunk and embed the source document content into the vector store
         String documentContent = """
@@ -95,13 +90,10 @@ class ContentGenerationIntegrationTest {
 
         documentEmbeddingService.replaceChunks(document.getId(), document.getFilename(), documentContent);
 
-        DocumentAnalysis analysis = DocumentAnalysis.builder()
-                .document(document)
-                .category("TECHNICAL")
-                .extractedContext("High-security quantum telemetry research and deployment guidelines.")
-                .summary("Technical specification detailing quantum telemetry research and operational guidelines.")
-                .rawExtractionJson("{\"keyFacts\": [\"" + specificFact + "\"]}")
-                .build();
+        DocumentAnalysis analysis = DocumentAnalysis.of(document);
+        analysis.update("Technical specification detailing quantum telemetry research and operational guidelines.",
+                "High-security quantum telemetry research and deployment guidelines.", "TECHNICAL",
+                "[\"" + specificFact + "\"]", "{\"keyFacts\": [\"" + specificFact + "\"]}");
         documentAnalysisRepository.save(analysis);
 
         return document;
@@ -127,33 +119,36 @@ class ContentGenerationIntegrationTest {
                 .andExpect(jsonPath("$.documentId").value(doc.getId().toString()))
                 .andExpect(jsonPath("$.type").value("EMAIL"))
                 .andExpect(jsonPath("$.status").value("DRAFT"))
-                .andExpect(jsonPath("$.generatedContent").isNotEmpty())
+                .andExpect(jsonPath("$.subject").isNotEmpty())
+                .andExpect(jsonPath("$.body").isNotEmpty())
                 .andReturn()
                 .getResponse()
                 .getContentAsString();
 
         // Verify that the generated email is strictly grounded with the unusual specific fact
-        assertThat(responseBody).contains("Subject:");
+        assertThat(responseBody).doesNotContain("Subject:"); // the subject is stored separately
         assertThat(responseBody).contains("H3-9982-QX");
         assertThat(responseBody).contains("helium-3 quantum fuel cells");
 
         // Verify database persistence of Communication row
-        List<Communication> communications = communicationRepository.findByDocumentId(doc.getId());
+        List<Communication> communications = communicationRepository.findByDocument_IdOrderByCreatedAtAsc(doc.getId());
         assertThat(communications).hasSize(1);
         Communication comm = communications.get(0);
         assertThat(comm.getStatus()).isEqualTo(CommunicationStatus.DRAFT);
         assertThat(comm.getType()).isEqualTo(CommunicationType.EMAIL);
-        assertThat(comm.getGeneratedContent()).contains("H3-9982-QX");
+        assertThat(comm.getBody()).contains("H3-9982-QX");
+        assertThat(comm.getSubject()).isNotBlank();
+        assertThat(comm.getEditCount()).isZero();
 
-        // Verify Document status transitioned to PENDING_APPROVAL
+        // Generation never changes the document (separate lifecycles)
         Document updatedDoc = documentRepository.findById(doc.getId()).orElseThrow();
-        assertThat(updatedDoc.getStatus()).isEqualTo(DocumentStatus.PENDING_APPROVAL);
+        assertThat(updatedDoc.getStatus()).isEqualTo(DocumentStatus.READY);
 
-        // Verify ActivityLog entries: EMAIL_SELECTED and CONTENT_GENERATED
-        List<ActivityLog> logs = activityLogRepository.findByDocumentIdOrderByTimestampAsc(doc.getId());
-        assertThat(logs).isNotEmpty();
-        assertThat(logs).anyMatch(l -> ActionType.EMAIL_SELECTED.name().equals(l.getActionType()));
-        assertThat(logs).anyMatch(l -> ActionType.CONTENT_GENERATED.name().equals(l.getActionType()));
+        // Audit trail records the generation with the acting user
+        List<AuditEvent> trail = auditEventRepository.findByDocumentIdOrderByIdAsc(doc.getId());
+        assertThat(trail).extracting(AuditEvent::getAction).containsExactly(AuditAction.COMMUNICATION_GENERATED);
+        assertThat(trail.get(0).getEntityId()).isEqualTo(comm.getId());
+        assertThat(trail.get(0).getActor()).isEqualTo("testuser");
 
         // Verify Transactional Outbox event emitted for content.generated
         List<OutboxEvent> outboxEvents = outboxEventRepository.findByAggregateTypeAndAggregateId("COMMUNICATION", comm.getId().toString());
@@ -190,33 +185,24 @@ class ContentGenerationIntegrationTest {
                 .getContentAsString();
 
         // Verify ground fact and platform constraints
-        List<Communication> communications = communicationRepository.findByDocumentId(doc.getId());
+        List<Communication> communications = communicationRepository.findByDocument_IdOrderByCreatedAtAsc(doc.getId());
         assertThat(communications).hasSize(1);
         Communication comm = communications.get(0);
         assertThat(comm.getStatus()).isEqualTo(CommunicationStatus.DRAFT);
         assertThat(comm.getType()).isEqualTo(CommunicationType.SOCIAL);
-        assertThat(comm.getGeneratedContent().length()).isLessThanOrEqualTo(280);
-        assertThat(comm.getGeneratedContent()).contains("Aris Thorne");
-        assertThat(comm.getGeneratedContent()).contains("#DocPilot");
+        assertThat(comm.getBody().length()).isLessThanOrEqualTo(280);
+        assertThat(comm.getBody()).contains("Aris Thorne");
+        assertThat(comm.getBody()).contains("#DocPilot");
+        assertThat(comm.getSubject()).isNull();
 
-        // Verify ActivityLog entries: SOCIAL_SELECTED and CONTENT_GENERATED
-        List<ActivityLog> logs = activityLogRepository.findByDocumentIdOrderByTimestampAsc(doc.getId());
-        assertThat(logs).anyMatch(l -> ActionType.SOCIAL_SELECTED.name().equals(l.getActionType()));
-        assertThat(logs).anyMatch(l -> ActionType.CONTENT_GENERATED.name().equals(l.getActionType()));
+        assertThat(auditEventRepository.findByDocumentIdOrderByIdAsc(doc.getId()))
+                .extracting(AuditEvent::getAction).containsExactly(AuditAction.COMMUNICATION_GENERATED);
     }
 
     @Test
     @DisplayName("F-10: Generating for a not-yet-analyzed document is rejected with 409 and does not change the document")
     void shouldCatchAndReflectFailureWhenDocumentNotAnalyzed() throws Exception {
-        Document unanalyzedDoc = Document.builder()
-                .filename("raw-pending-doc.pdf")
-                .storageKey("docs/raw-pending-doc.pdf")
-                .contentType("application/pdf")
-                .fileSize(500L)
-                .uploadTimestamp(Instant.now())
-                .status(DocumentStatus.UPLOADED)
-                .build();
-        unanalyzedDoc = documentRepository.save(unanalyzedDoc);
+        Document unanalyzedDoc = documentRepository.save(DomainFixtures.uploadedDocument("raw-pending-doc.pdf"));
 
         String requestJson = """
                 {
@@ -235,11 +221,11 @@ class ContentGenerationIntegrationTest {
         // The document keeps its status: analysis can still finish normally (previously it was wrongly marked FAILED)
         Document unchanged = documentRepository.findById(unanalyzedDoc.getId()).orElseThrow();
         assertThat(unchanged.getStatus()).isEqualTo(DocumentStatus.UPLOADED);
-        assertThat(communicationRepository.findByDocumentId(unanalyzedDoc.getId())).isEmpty();
+        assertThat(communicationRepository.findByDocument_IdOrderByCreatedAtAsc(unanalyzedDoc.getId())).isEmpty();
     }
 
     @Test
-    @DisplayName("F-10: An AI failure returns 502, is logged as FAILED, and leaves the document usable for a retry")
+    @DisplayName("F-10: An AI failure returns 502, is audited, and leaves the document usable for a retry")
     void shouldCatchAndReflectFailureWhenAiModelFails() throws Exception {
         String specificFact = "Failure test fact payload.";
         Document doc = createAndAnalyzeDocument(specificFact);
@@ -263,12 +249,11 @@ class ContentGenerationIntegrationTest {
 
         // The document is unchanged and no draft was created
         Document unchanged = documentRepository.findById(doc.getId()).orElseThrow();
-        assertThat(unchanged.getStatus()).isEqualTo(DocumentStatus.ANALYZED);
-        assertThat(communicationRepository.findByDocumentId(doc.getId())).isEmpty();
+        assertThat(unchanged.getStatus()).isEqualTo(DocumentStatus.READY);
+        assertThat(communicationRepository.findByDocument_IdOrderByCreatedAtAsc(doc.getId())).isEmpty();
 
-        // Verify ActivityLog has FAILED entry
-        List<ActivityLog> logs = activityLogRepository.findByDocumentIdOrderByTimestampAsc(doc.getId());
-        assertThat(logs).anyMatch(l -> ActionType.FAILED.name().equals(l.getActionType()));
+        assertThat(auditEventRepository.findByDocumentIdOrderByIdAsc(doc.getId()))
+                .extracting(AuditEvent::getAction).containsExactly(AuditAction.COMMUNICATION_GENERATION_FAILED);
     }
 
     @Test
@@ -295,7 +280,7 @@ class ContentGenerationIntegrationTest {
         assertThat(listResponse).contains("EBITDA");
 
         // Retrieve single communication
-        List<Communication> comms = communicationRepository.findByDocumentId(doc.getId());
+        List<Communication> comms = communicationRepository.findByDocument_IdOrderByCreatedAtAsc(doc.getId());
         assertThat(comms).isNotEmpty();
         UUID commId = comms.get(0).getId();
 
@@ -303,5 +288,13 @@ class ContentGenerationIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.id").value(commId.toString()))
                 .andExpect(jsonPath("$.status").value("DRAFT"));
+
+        mockMvc.perform(get("/api/communications/" + commId + "/revisions"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].revisionNumber").value(1))
+                .andExpect(jsonPath("$[0].source").value("GENERATED"));
+
+        mockMvc.perform(get("/api/communications/" + UUID.randomUUID()))
+                .andExpect(status().isNotFound());
     }
 }

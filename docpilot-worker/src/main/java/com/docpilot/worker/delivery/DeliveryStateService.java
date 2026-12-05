@@ -1,36 +1,36 @@
 package com.docpilot.worker.delivery;
 
-import com.docpilot.common.domain.ActionType;
-import com.docpilot.common.domain.ActivityLog;
+import com.docpilot.common.audit.AuditTrail;
+import com.docpilot.common.domain.AuditAction;
 import com.docpilot.common.domain.Communication;
-import com.docpilot.common.domain.CommunicationStatus;
 import com.docpilot.common.domain.CommunicationType;
-import com.docpilot.common.domain.Document;
-import com.docpilot.common.domain.DocumentStatus;
+import com.docpilot.common.domain.NotFoundException;
 import com.docpilot.common.event.CommunicationFailedEvent;
 import com.docpilot.common.event.CommunicationSentEvent;
 import com.docpilot.common.event.KafkaTopics;
 import com.docpilot.common.idempotency.IdempotentConsumerService;
+import com.docpilot.common.observability.CorrelationContext;
 import com.docpilot.common.outbox.OutboxWriter;
-import com.docpilot.common.repository.ActivityLogRepository;
 import com.docpilot.common.repository.CommunicationRepository;
-import com.docpilot.common.repository.DocumentRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
 /**
  * Database side of delivery, shared by the email and social channels (findings F-01, F-02, F-07).
  *
- * <p>State machine: {@code APPROVED | FAILED → SENDING → SENT | FAILED}. {@link #claimForSending} moves the
- * communication to SENDING in its own transaction with optimistic locking, so two consumers handling the same
- * approval cannot both send it. The external call happens between the two transactions, never inside one.
- * Events are written only through the outbox (no direct Kafka sends).
+ * <p>State machine (on {@link Communication}): {@code APPROVED | FAILED -> SENDING -> SENT | FAILED}.
+ * {@link #claimForSending} moves the communication to SENDING in its own transaction with optimistic locking, so two
+ * consumers handling the same approval cannot both send it. The external call happens between the two transactions,
+ * never inside one. Events are written only through the outbox (no direct Kafka sends). Delivery never changes the
+ * document (separate lifecycles).
  */
 @Slf4j
 @Service
@@ -38,20 +38,18 @@ import java.util.UUID;
 public class DeliveryStateService {
 
     private final CommunicationRepository communicationRepository;
-    private final DocumentRepository documentRepository;
-    private final ActivityLogRepository activityLogRepository;
+    private final AuditTrail auditTrail;
     private final OutboxWriter outboxWriter;
     private final IdempotentConsumerService idempotentConsumerService;
 
     /**
      * @return the communication (with its document loaded) if this caller may send it now; empty if there is
-     * nothing to do. Throws {@link IllegalArgumentException} if it does not exist, and
+     * nothing to do. Throws {@link NotFoundException} if it does not exist, and
      * {@link org.springframework.dao.OptimisticLockingFailureException} if another consumer claimed it concurrently.
      */
     @Transactional
     public Optional<Communication> claimForSending(UUID communicationId, CommunicationType channel) {
-        Communication comm = communicationRepository.findByIdWithDocument(communicationId)
-                .orElseThrow(() -> new IllegalArgumentException("Communication not found: " + communicationId));
+        Communication comm = load(communicationId);
 
         if (comm.getType() != channel) {
             log.debug("Communication [{}] is {}, not {}; skipping", communicationId, comm.getType(), channel);
@@ -59,7 +57,7 @@ public class DeliveryStateService {
         }
         switch (comm.getStatus()) {
             case APPROVED, FAILED -> {
-                comm.setStatus(CommunicationStatus.SENDING);
+                comm.startSending();
                 communicationRepository.saveAndFlush(comm); // version check happens here
                 return Optional.of(comm);
             }
@@ -85,87 +83,80 @@ public class DeliveryStateService {
     public void markSent(UUID communicationId, String eventId, String consumerName,
                          String destination, String externalId) {
         Communication comm = load(communicationId);
-        comm.setStatus(CommunicationStatus.SENT);
+        Instant now = Instant.now();
+        comm.markSent(destination, externalId, now);
         communicationRepository.save(comm);
 
-        Document document = comm.getDocument();
-        document.setStatus(DocumentStatus.SENT);
-        documentRepository.save(document);
-
-        if (eventId != null && !idempotentConsumerService.isAlreadyProcessed(eventId, consumerName)) {
-            idempotentConsumerService.claim(eventId, consumerName);
+        if (eventId != null) {
+            idempotentConsumerService.tryClaim(eventId, consumerName);
         }
 
-        boolean email = comm.getType() == CommunicationType.EMAIL;
-        activityLogRepository.save(ActivityLog.builder()
-                .documentId(document.getId())
-                .actionType(email ? ActionType.EMAIL_SENT : ActionType.SOCIAL_SENT)
-                .details(email
-                        ? "Email sent successfully to " + destination + " (messageId: " + externalId + ")"
-                        : "Social media post published to " + destination + " successfully (postId: " + externalId + ")")
-                .timestamp(Instant.now())
-                .build());
+        Map<String, Object> details = new LinkedHashMap<>();
+        details.put("type", comm.getType());
+        details.put("destination", destination);
+        details.put("externalId", externalId);
+        details.put("attempt", comm.getDeliveryAttempts());
+        auditTrail.communication(comm, AuditAction.COMMUNICATION_SENT,
+                comm.getType() + " sent to " + destination, details);
 
         String correlationId = correlationId(comm);
+        UUID documentId = comm.getDocumentId();
         outboxWriter.append("COMMUNICATION", communicationId.toString(), KafkaTopics.COMMUNICATION_SENT,
                 id -> CommunicationSentEvent.builder()
                         .eventId(id)
-                        .documentId(document.getId())
+                        .documentId(documentId)
                         .communicationId(communicationId)
                         .correlationId(correlationId)
                         .type(comm.getType())
-                        .status(CommunicationStatus.SENT)
+                        .status(comm.getStatus())
                         .destination(destination)
                         .externalId(externalId)
-                        .sentAt(Instant.now())
+                        .sentAt(now)
                         .build(),
-                correlationId, document.getTraceParent());
+                correlationId, comm.getDocument().getTraceParent());
         log.info("{} communication [{}] SENT (correlationId: {})", comm.getType(), communicationId, correlationId);
     }
 
     @Transactional
     public void markFailed(UUID communicationId, String reason) {
         Communication comm = load(communicationId);
-        comm.setStatus(CommunicationStatus.FAILED);
+        comm.markDeliveryFailed(reason);
         communicationRepository.save(comm);
 
-        Document document = comm.getDocument();
-        String channel = comm.getType() == CommunicationType.EMAIL ? "Email" : "Social media";
-        activityLogRepository.save(ActivityLog.builder()
-                .documentId(document.getId())
-                .actionType(ActionType.FAILED)
-                .details(channel + " delivery failed: " + reason)
-                .timestamp(Instant.now())
-                .build());
+        auditTrail.communication(comm, AuditAction.COMMUNICATION_DELIVERY_FAILED,
+                comm.getType() + " delivery failed",
+                Map.of("type", comm.getType(), "reason", reason != null ? reason : "unknown",
+                        "attempt", comm.getDeliveryAttempts()));
 
         String correlationId = correlationId(comm);
+        UUID documentId = comm.getDocumentId();
         outboxWriter.append("COMMUNICATION", communicationId.toString(), KafkaTopics.COMMUNICATION_FAILED,
                 id -> CommunicationFailedEvent.builder()
                         .eventId(id)
-                        .documentId(document.getId())
+                        .documentId(documentId)
                         .communicationId(communicationId)
                         .correlationId(correlationId)
                         .type(comm.getType())
-                        .status(CommunicationStatus.FAILED)
+                        .status(comm.getStatus())
                         .reason(reason)
                         .failedAt(Instant.now())
                         .build(),
-                correlationId, document.getTraceParent());
+                correlationId, comm.getDocument().getTraceParent());
         log.warn("{} communication [{}] FAILED: {} (correlationId: {})", comm.getType(), communicationId, reason, correlationId);
     }
 
     private Communication load(UUID communicationId) {
         return communicationRepository.findByIdWithDocument(communicationId)
-                .orElseThrow(() -> new IllegalArgumentException("Communication not found: " + communicationId));
+                .orElseThrow(() -> new NotFoundException("Communication", communicationId));
     }
 
     private static String correlationId(Communication comm) {
         if (comm.getCorrelationId() != null) {
             return comm.getCorrelationId();
         }
-        if (comm.getDocument() != null && comm.getDocument().getCorrelationId() != null) {
+        if (comm.getDocument().getCorrelationId() != null) {
             return comm.getDocument().getCorrelationId();
         }
-        return com.docpilot.common.observability.CorrelationContext.getCorrelationId();
+        return CorrelationContext.getCorrelationId();
     }
 }

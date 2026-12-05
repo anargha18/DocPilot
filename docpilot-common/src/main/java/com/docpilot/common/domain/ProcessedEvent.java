@@ -1,56 +1,47 @@
 package com.docpilot.common.domain;
 
 import jakarta.persistence.Column;
+import jakarta.persistence.Embeddable;
+import jakarta.persistence.EmbeddedId;
 import jakarta.persistence.Entity;
-import jakarta.persistence.GeneratedValue;
-import jakarta.persistence.GenerationType;
-import jakarta.persistence.Id;
-import jakarta.persistence.PrePersist;
 import jakarta.persistence.Table;
-import jakarta.persistence.UniqueConstraint;
-import lombok.AllArgsConstructor;
-import lombok.Builder;
+import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
-import lombok.Setter;
+import org.hibernate.annotations.Immutable;
 
+import java.io.Serializable;
 import java.time.Instant;
-import java.util.UUID;
 
+/**
+ * Marks an event as handled by one consumer. Rows are inserted with {@code INSERT ... ON CONFLICT DO NOTHING}
+ * (see {@code ProcessedEventRepository#insertIfAbsent}) inside the consumer's business transaction.
+ */
 @Getter
-@Setter
 @Entity
-@Table(
-        name = "processed_events",
-        uniqueConstraints = @UniqueConstraint(name = "uq_processed_events_event_consumer", columnNames = {"event_id", "consumer_name"})
-)
-@Builder
-@NoArgsConstructor
-@AllArgsConstructor
+@Immutable
+@Table(name = "processed_events")
+@NoArgsConstructor(access = AccessLevel.PROTECTED)
 public class ProcessedEvent {
 
-    @Id
-    @GeneratedValue(strategy = GenerationType.UUID)
-    @Column(name = "id", updatable = false, nullable = false)
-    private UUID id;
+    @EmbeddedId
+    private Key id;
 
-    @Column(name = "event_id", nullable = false)
-    private String eventId;
+    @Column(name = "processed_at", nullable = false, updatable = false)
+    private Instant processedAt;
 
-    @Column(name = "consumer_name", nullable = false, length = 100)
-    private String consumerName;
+    public String getConsumerName() {
+        return id.consumerName();
+    }
 
-    @Column(name = "processed_at", nullable = false)
-    @Builder.Default
-    private Instant processedAt = Instant.now();
+    public String getEventId() {
+        return id.eventId();
+    }
 
-    @Column(name = "payload_hash", length = 64)
-    private String payloadHash;
-
-    @PrePersist
-    protected void onCreate() {
-        if (this.processedAt == null) {
-            this.processedAt = Instant.now();
-        }
+    @Embeddable
+    public record Key(
+            @Column(name = "consumer_name", nullable = false, length = 100) String consumerName,
+            @Column(name = "event_id", nullable = false) String eventId
+    ) implements Serializable {
     }
 }

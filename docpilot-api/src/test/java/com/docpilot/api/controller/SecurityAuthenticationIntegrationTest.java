@@ -1,5 +1,7 @@
 package com.docpilot.api.controller;
 
+import com.docpilot.common.testsupport.PostgresTestDatabase;
+import org.springframework.context.annotation.Import;
 import com.docpilot.api.dto.LoginRequest;
 import com.docpilot.api.security.JwtService;
 import com.docpilot.common.dto.DlqMessageDto;
@@ -34,6 +36,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @SpringBootTest
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
+@Import(PostgresTestDatabase.class)
 class SecurityAuthenticationIntegrationTest {
 
     @Autowired

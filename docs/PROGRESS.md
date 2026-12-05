@@ -7,8 +7,8 @@
 
 | | |
 |---|---|
-| **Last completed phase** | Phase 2 — Critical correctness fixes + S3 storage (2026-11-29) |
-| **Next phase** | Phase 3 — Domain + database redesign. **Waiting for owner approval.** |
+| **Last completed phase** | Phase 3 — Domain + database redesign (2026-12-05) |
+| **Next phase** | Phase 4 — Async generation + SSE, module restructure, Micrometer Observation. **Waiting for owner approval.** |
 | **Open owner decision** | None |
 | **Branch** | `redesign` (one commit per phase; `main` untouched) |
 | **Findings list** | [review/2026-11-22-architecture-review.md](review/2026-11-22-architecture-review.md) (IDs `F-xx`, referenced below) |
@@ -23,6 +23,7 @@
 | LLM provider | Stay on OpenAI (through Spring AI) | [ADR-0004](adr/0004-llm-provider-openai.md) |
 | Spring Boot 4 | Upgrade **early** (Phase 1, before the redesign) | [ADR-0005](adr/0005-upgrade-spring-boot-4-early.md) |
 | Object storage (F-28) | AWS SDK v2 S3 client; RustFS locally (option 1) | [ADR-0006](adr/0006-object-storage-s3-api.md) |
+| Phase 3 design (2026-12-05) | Separate document/communication lifecycles, rich domain model, schema V8 (owner approved the phase; details chosen in the phase) | [ADR-0007](adr/0007-separate-lifecycles-rich-domain-model.md) |
 
 ## Phase plan
 
@@ -31,8 +32,8 @@
 | 0 | Cleanup, remove test hooks from production code, `docs/` skeleton with as-is docs | ✅ Done 2026-11-29 |
 | 1 | Platform upgrade: Java 25 LTS, Spring Boot 4.2, Spring AI 2.1, Jackson 3, Gradle 9.9, Kafka 4.4 / Postgres 18 images, pinned image tags; hermetic tests (F-27) | ✅ Done 2026-11-29 |
 | 2 | Critical correctness fixes F-01, F-02, F-04, F-06–F-10, F-12; S3 storage (F-28); Spring Framework 7 retry; end-to-end smoke test | ✅ Done 2026-11-29 |
-| 3 | Domain + database redesign (separate document/communication state machines, rich domain model, new tables, migrations V8+); move remaining H2 tests to Postgres (F-26) | ⏳ Next (needs approval) |
-| 4 | Async content generation + Server-Sent Events, module restructure (`apps/`, `libs/`), replace hand-written tracing with Micrometer Observation | Pending |
+| 3 | Domain + database redesign (separate document/communication state machines, rich domain model, new tables, migrations V8+); move remaining H2 tests to Postgres (F-26) | ✅ Done 2026-12-05 |
+| 4 | Async content generation + Server-Sent Events, module restructure (`apps/`, `libs/`), replace hand-written tracing with Micrometer Observation | ⏳ Next (needs approval) |
 | 5 | Security: `users` table, JWT access + refresh, ownership checks, rate limiting wired in, upload validation, CORS, secrets out of git | Pending |
 | 6 | Frontend: React + Vite app in `web/` | Pending |
 | 7 | AI: structured outputs, prompt versioning, large-document handling, citations, evaluation harness; Mailpit in Compose; X client real or labelled simulator | Pending |
@@ -181,11 +182,48 @@ Commit on branch `redesign` (after Phase 1 `7984e96`). Design write-up: [06-reli
 - **Final run:** **139 / 139 passing** (common 53, api 41, worker 45), `BUILD SUCCESSFUL in 4m 30s`.
 - **End-to-end on the real Compose stack** (re-run after the final relay change; same result) (`docker compose up -d --build`, all containers healthy): `scripts/smoke-test.sh` → **10 passed, 0 failed**. Social post SENT; email FAILED after 3 Kafka attempts and landed in `content.approved.dlq` (expected until Compose gets an SMTP sink, F-20). Every outbox event published exactly once with relays running in both API and worker.
 
+### 2026-12-05 — Phase 3: domain + database redesign
+Commit on branch `redesign` (after Phase 2 `b6cc9dd`). Owner approved the phase ("start the phase 3"). Design: [ADR-0007](adr/0007-separate-lifecycles-rich-domain-model.md). Schema: [04-data/current-schema.md](04-data/current-schema.md).
+
+**Migration V8** (`V8__domain_redesign.sql`, converts existing rows)
+- `documents`: lifecycle `UPLOADED → PROCESSING → READY | FAILED` (old `ANALYZING` → `PROCESSING`; `ANALYZED/PENDING_APPROVAL/APPROVED/SENT` → `READY`; `FAILED` with an analysis → `READY`); `checksum_sha256`, `failure_reason`; `upload_timestamp` dropped.
+- `communications`: `subject` / `body` (email subjects split out of the old `Subject:` line), `approved_at`, `sent_at`, `destination`, `external_id`, `failure_reason`, `delivery_attempts`; `EDITED` status and `edited`/`generated_content`/`edited_content` dropped; `edit_count` CHECK 0..1. New `communication_revisions` (1 = generated, 2 = user edit).
+- `audit_events` replaces `activity_logs` (actor, entity, CHECK-constrained action, JSONB payload, identity id, append-only trigger). Old rows migrated; redundant `EMAIL/SOCIAL_SELECTED` rows dropped.
+- `document_chunks` replaces `vector_store`: JSONB metadata, generated `document_id`/`chunk_index`, FK `ON DELETE CASCADE`, `UNIQUE (document_id, chunk_index)`. Spring AI `PgVectorStore` writes it unchanged (`table-name: document_chunks`, schema validation on). Orphaned chunks dropped.
+- `document_analyses.key_facts JSONB`; `processed_events` composite PK `(consumer_name, event_id)`; `outbox_events.published` dropped (`published_at IS NULL` = pending); redundant indexes dropped.
+
+**Domain model (F-15, F-10)**
+- `Document`, `Communication`, `DocumentAnalysis`: no public setters; factories (`Document.uploaded`, `Communication.draft`) and transition methods. Enums define allowed transitions (`canTransitionTo`). `InvalidStateTransitionException` (409), `NotFoundException` (404).
+- Generation, review and delivery never touch the document. A `document.uploaded` event for a READY document is skipped (closes a race where a late duplicate could leave the document stuck in ANALYZING); `markFailed` never downgrades READY.
+- `AuditTrail` (MANDATORY transaction, like `OutboxWriter`); actor from `SecurityContextAuditActorProvider` in the API, `system` in the worker.
+- `IdempotentConsumerService`: `INSERT ... ON CONFLICT DO NOTHING` (`claim` / `tryClaim`), scheduled purge after `docpilot.idempotency.retention` (P30D).
+- Email subject parsing moved from send time (`EmailService.parseSubject`) to generation/edit time (`EmailContent.parse`). `CommunicationExecutionService` (test-only) deleted.
+- Events: `ContentGeneratedEvent` / `ContentApprovedEvent` gained `subject` (additive, schema version stays 1).
+
+**API**
+- Not-found → 404 (F-18 partly); `CommunicationController` uses the new `CommunicationQueryService` instead of the repository.
+- Response changes (no released client yet): documents `READY`, `checksumSha256`, `failureReason` (no `uploadTimestamp`); communications `subject`, `body`, delivery facts (no `generatedContent`/`editedContent`/`edited`); `/activities` returns audit events (`action`, `actor`, `details`). `PATCH` accepts `subject` + `body` (old `editedContent`/`content` names still accepted; a leading `Subject:` line is split out).
+- New `GET /api/communications/{id}/revisions`.
+
+**Tests (F-26)**
+- H2 removed from API and worker. New test fixture `PostgresTestDatabase`: one pgvector container per JVM, a fresh database per Spring context, Flyway + `ddl-auto=validate`. `DomainFixtures` builds entities through real transitions.
+- New: `DocumentTest`, `CommunicationTest`, `EmailContentTest`, `AuditEventRepositoryTest` (append-only trigger), `ProcessedEventRepositoryTest` (ON CONFLICT, purge), `PgVectorAnalysisIntegrationTest` (schema validation on, idempotent replace, FK + cascade), READY-skip regression in `DocumentAnalysisConsumerIntegrationTest`, 404 checks.
+- `scripts/smoke-test.sh`: READY, 404, separate subject, single edit + 409, revisions, document stays READY, audit trail with actors.
+
+#### Test results (Phase 3)
+- V8 checked first on a scratch pgvector container with seeded legacy rows (every status, subject/no subject, edited, orphan chunk): all conversions as expected; append-only trigger, chunk FK, uniqueness and cascades verified.
+- Full suite `caffeinate -i ./gradlew test --continue`: **168 / 168 passing** (common 78, api 42, worker 48), `BUILD SUCCESSFUL in 4m 40s`.
+- End-to-end: `docker compose up --build` could not build the app images on this machine: the Gradle wrapper download inside the Docker build timed out three times (`services.gradle.org` answers in ~10 s, the wrapper timeout is 10 s); a network issue, not the code. Instead the Compose infrastructure (postgres, kafka, redis, object-storage, jaeger) was started and the API and worker boot jars were run locally on JDK 25 with the `local` profile.
+  - Flyway applied V8 to the **existing Phase 2 database** (V7, 3 documents, 4 communications, 26 activity rows, 3 chunks): documents → READY, email subjects split, 22 audit events, 3 chunks kept.
+  - `scripts/smoke-test.sh` → **16 passed, 0 failed**. Social post SENT; email FAILED after 3 attempts (no SMTP server in Compose, F-20, expected).
+  - Re-run `docker compose up -d --build --wait && scripts/smoke-test.sh` when the network allows, to cover the image build too.
+
 ## Notes for the next session
 - Local default JDK is 17; Gradle auto-provisions JDK 25 through the foojay toolchain resolver. The Gradle daemon itself still runs on JDK 17 (fine for Gradle 9.9).
-- API and worker tests use **H2** while production uses Postgres (finding F-26). Planned move to Testcontainers Postgres in Phase 2/3.
+- All tests run on PostgreSQL. Spring tests in api/worker must `@Import(PostgresTestDatabase.class)` (or `WorkerTestcontainers`); there is no datasource in the test profiles, so a missing import fails fast.
 - Tests are hermetic (only Docker is needed). Long unattended runs: `caffeinate -i ./gradlew test --continue`.
 - End-to-end check: `docker compose up -d --build --wait && scripts/smoke-test.sh`.
-- Phase 3 candidates noted during Phase 2: API test contexts spend time trying to reach Kafka at startup (consider `spring.kafka.admin.auto-create=false` in test profiles); `CommunicationExecutionService` is only used by tests; document status still mixes document and communication lifecycles (by design until Phase 3).
+- Phase 4 candidates: API test contexts still try to reach Kafka at startup (consider `spring.kafka.admin.auto-create=false` in test profiles); `REQUESTED/GENERATING` communication states arrive with async generation; `documents.trace_parent` goes away with Micrometer Observation; Email/Social services and the three consumers still share boilerplate (F-16).
+- Spring Data derived queries on `Communication` must use `Document_Id` (e.g. `findByDocument_IdAndType`) because `Communication.getDocumentId()` exists.
 - The root `build.gradle` change removing `id 'java'` from the root `plugins {}` block was already in the working tree before Phase 0 (owner's change) and was kept.
 - `gradle.properties` is untracked (owner's file); left untouched.

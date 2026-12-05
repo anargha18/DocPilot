@@ -1,5 +1,7 @@
 package com.docpilot.worker;
 
+import com.docpilot.common.testsupport.PostgresTestDatabase;
+import org.springframework.context.annotation.Import;
 import com.docpilot.common.model.DocumentAnalysisResult;
 import com.docpilot.common.retry.RetryHelper;
 import com.docpilot.worker.delivery.email.SmtpEmailSenderClient;
@@ -40,6 +42,7 @@ import static org.mockito.Mockito.when;
         "spring.kafka.bootstrap-servers=localhost:9092"
 })
 @ActiveProfiles("test")
+@Import(PostgresTestDatabase.class)
 class ExternalCallRetryPolicyIntegrationTest {
 
     @Autowired

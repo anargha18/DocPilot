@@ -92,7 +92,7 @@ class OutboxRelaySkipLockedIntegrationTest extends AbstractPostgresRepositoryTes
             assertThat(total).isEqualTo(EVENTS);
             assertThat(sendsPerEvent).hasSize(EVENTS);
             assertThat(sendsPerEvent.values()).allMatch(count -> count.get() == 1);
-            assertThat(outboxEventRepository.findByPublishedFalseOrderByCreatedAtAsc()).isEmpty();
+            assertThat(outboxEventRepository.findByPublishedAtIsNullOrderByCreatedAtAsc()).isEmpty();
         } finally {
             pool.shutdownNow();
         }
@@ -107,7 +107,7 @@ class OutboxRelaySkipLockedIntegrationTest extends AbstractPostgresRepositoryTes
             relay.scheduledRelay(); // no surrounding transaction, exactly like the @Scheduled thread
         }
 
-        assertThat(outboxEventRepository.findByPublishedFalseOrderByCreatedAtAsc()).isEmpty();
+        assertThat(outboxEventRepository.findByPublishedAtIsNullOrderByCreatedAtAsc()).isEmpty();
         assertThat(sendsPerEvent).hasSize(EVENTS);
     }
 

@@ -1,17 +1,17 @@
 package com.docpilot.worker.service;
 
-import com.docpilot.common.domain.ActionType;
-import com.docpilot.common.domain.ActivityLog;
+import com.docpilot.common.audit.AuditTrail;
+import com.docpilot.common.domain.AuditAction;
 import com.docpilot.common.domain.Document;
 import com.docpilot.common.domain.DocumentAnalysis;
 import com.docpilot.common.domain.DocumentStatus;
+import com.docpilot.common.domain.NotFoundException;
 import com.docpilot.common.event.DocumentAnalyzedEvent;
 import com.docpilot.common.event.KafkaTopics;
 import com.docpilot.common.idempotency.IdempotentConsumerService;
 import com.docpilot.common.model.DocumentAnalysisResult;
 import com.docpilot.common.observability.CorrelationContext;
 import com.docpilot.common.outbox.OutboxWriter;
-import com.docpilot.common.repository.ActivityLogRepository;
 import com.docpilot.common.repository.DocumentAnalysisRepository;
 import com.docpilot.common.repository.DocumentRepository;
 import com.docpilot.common.service.DocumentEmbeddingService;
@@ -28,16 +28,20 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.time.Instant;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 /**
  * Analysis workflow for an uploaded document (findings F-06, F-07).
  *
  * <ol>
- *   <li>Short transaction: mark the document ANALYZING.</li>
+ *   <li>Short transaction: move the document to PROCESSING. A document that is already READY is skipped
+ *       (a duplicate or late redelivery must not pull it back).</li>
  *   <li>No transaction: download, extract text, replace vector chunks (idempotent per document), call the LLM.
  *       Slow external calls never hold a database connection.</li>
- *   <li>One transaction: claim the event (idempotency), save the analysis, mark ANALYZED, audit entry, outbox event.
+ *   <li>One transaction: claim the event (idempotency), save the analysis, mark READY, audit event, outbox event.
  *       If the event was already processed the claim fails and everything rolls back.</li>
  * </ol>
  */
@@ -47,7 +51,7 @@ public class DocumentAnalysisService {
 
     private final DocumentRepository documentRepository;
     private final DocumentAnalysisRepository documentAnalysisRepository;
-    private final ActivityLogRepository activityLogRepository;
+    private final AuditTrail auditTrail;
     private final OutboxWriter outboxWriter;
     private final IdempotentConsumerService idempotentConsumerService;
     private final StorageService storageService;
@@ -59,7 +63,7 @@ public class DocumentAnalysisService {
 
     public DocumentAnalysisService(DocumentRepository documentRepository,
                                    DocumentAnalysisRepository documentAnalysisRepository,
-                                   ActivityLogRepository activityLogRepository,
+                                   AuditTrail auditTrail,
                                    OutboxWriter outboxWriter,
                                    IdempotentConsumerService idempotentConsumerService,
                                    StorageService storageService,
@@ -70,7 +74,7 @@ public class DocumentAnalysisService {
                                    PlatformTransactionManager transactionManager) {
         this.documentRepository = documentRepository;
         this.documentAnalysisRepository = documentAnalysisRepository;
-        this.activityLogRepository = activityLogRepository;
+        this.auditTrail = auditTrail;
         this.outboxWriter = outboxWriter;
         this.idempotentConsumerService = idempotentConsumerService;
         this.storageService = storageService;
@@ -84,6 +88,7 @@ public class DocumentAnalysisService {
     /**
      * Runs the full analysis for one {@code document.uploaded} event.
      *
+     * @return the saved analysis, or {@code null} if the document was already READY (nothing to do)
      * @throws com.docpilot.common.idempotency.DuplicateEventException if the event was already processed
      */
     public DocumentAnalysis analyze(UUID documentId, String eventId, String consumerName, String storageKey,
@@ -92,13 +97,20 @@ public class DocumentAnalysisService {
             CorrelationContext.setCorrelationId(correlationId);
         }
 
-        // 1. Mark ANALYZING (short transaction)
+        // 1. Move to PROCESSING (short transaction)
         Document snapshot = transactionTemplate.execute(status -> {
             Document document = documentRepository.findById(documentId)
-                    .orElseThrow(() -> new IllegalArgumentException("Document not found: " + documentId));
-            document.setStatus(DocumentStatus.ANALYZING);
+                    .orElseThrow(() -> new NotFoundException("Document", documentId));
+            if (document.isReady()) {
+                return null;
+            }
+            document.startProcessing();
             return documentRepository.save(document);
         });
+        if (snapshot == null) {
+            log.info("Document [{}] is already READY; skipping analysis for event [{}]", documentId, eventId);
+            return null;
+        }
 
         // 2. Slow external work, outside any transaction
         String key = storageKey != null ? storageKey : snapshot.getStorageKey();
@@ -119,32 +131,26 @@ public class DocumentAnalysisService {
             idempotentConsumerService.claim(eventId, consumerName);
 
             Document document = documentRepository.findById(documentId)
-                    .orElseThrow(() -> new IllegalArgumentException("Document not found: " + documentId));
-            if (correlationId != null && (document.getCorrelationId() == null || document.getCorrelationId().isBlank())) {
-                document.setCorrelationId(correlationId);
-            }
-            if (traceParent != null && (document.getTraceParent() == null || document.getTraceParent().isBlank())) {
-                document.setTraceParent(traceParent);
-            }
+                    .orElseThrow(() -> new NotFoundException("Document", documentId));
+            document.adoptTraceContext(correlationId, traceParent);
 
+            List<String> keyFacts = result.keyFacts() != null ? result.keyFacts() : List.of();
             DocumentAnalysis analysis = documentAnalysisRepository.findByDocumentId(documentId)
-                    .orElseGet(() -> DocumentAnalysis.builder().document(document).build());
-            analysis.setSummary(result.summary());
-            analysis.setExtractedContext(result.context());
-            analysis.setCategory(result.category());
-            analysis.setRawExtractionJson(objectMapper.writeValueAsString(result));
+                    .orElseGet(() -> DocumentAnalysis.of(document));
+            analysis.update(result.summary(), result.context(), result.category(),
+                    objectMapper.writeValueAsString(keyFacts), objectMapper.writeValueAsString(result));
             DocumentAnalysis saved = documentAnalysisRepository.save(analysis);
 
-            document.setStatus(DocumentStatus.ANALYZED);
+            document.markReady();
             documentRepository.save(document);
 
-            activityLogRepository.save(ActivityLog.builder()
-                    .documentId(documentId)
-                    .actionType(ActionType.DOCUMENT_ANALYZED)
-                    .details("Document analyzed: category=" + result.category()
-                            + ", summary length=" + (result.summary() != null ? result.summary().length() : 0))
-                    .timestamp(Instant.now())
-                    .build());
+            Map<String, Object> details = new LinkedHashMap<>();
+            details.put("category", result.category());
+            details.put("summaryLength", result.summary() != null ? result.summary().length() : 0);
+            details.put("keyFacts", keyFacts.size());
+            details.put("textLength", text.length());
+            auditTrail.document(document, AuditAction.DOCUMENT_ANALYZED,
+                    "Document analyzed: category=" + result.category(), details);
 
             outboxWriter.append("DOCUMENT", documentId.toString(), KafkaTopics.DOCUMENT_ANALYZED,
                     newEventId -> DocumentAnalyzedEvent.builder()
@@ -164,22 +170,23 @@ public class DocumentAnalysisService {
         });
     }
 
+    /** Records a failed analysis attempt. A READY document is never downgraded. */
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void markFailed(UUID documentId, String reason) {
         if (documentId == null) {
             log.warn("Cannot mark null documentId as FAILED (reason: {})", reason);
             return;
         }
-        log.warn("Marking document [{}] as FAILED. Reason: {}", documentId, reason);
         documentRepository.findById(documentId).ifPresent(doc -> {
-            doc.setStatus(DocumentStatus.FAILED);
+            if (!doc.getStatus().canTransitionTo(DocumentStatus.FAILED)) {
+                log.warn("Document [{}] is {}; not marking it FAILED (reason: {})", documentId, doc.getStatus(), reason);
+                return;
+            }
+            log.warn("Marking document [{}] as FAILED. Reason: {}", documentId, reason);
+            doc.markFailed(reason);
             documentRepository.save(doc);
-            activityLogRepository.save(ActivityLog.builder()
-                    .documentId(documentId)
-                    .actionType(ActionType.FAILED)
-                    .details("Document analysis failed: " + reason)
-                    .timestamp(Instant.now())
-                    .build());
+            auditTrail.document(doc, AuditAction.DOCUMENT_ANALYSIS_FAILED, "Document analysis failed",
+                    Map.of("reason", reason != null ? reason : "unknown"));
         });
     }
 }

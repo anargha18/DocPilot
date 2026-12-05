@@ -14,11 +14,10 @@ import java.util.UUID;
 
 @Repository
 public interface CommunicationRepository extends JpaRepository<Communication, UUID> {
-    List<Communication> findByDocumentId(UUID documentId);
-    List<Communication> findByDocumentIdAndType(UUID documentId, CommunicationType type);
+    List<Communication> findByDocument_IdOrderByCreatedAtAsc(UUID documentId);
+    List<Communication> findByDocument_IdAndType(UUID documentId, CommunicationType type);
     List<Communication> findByStatus(CommunicationStatus status);
 
     @Query("SELECT c FROM Communication c JOIN FETCH c.document WHERE c.id = :id")
     Optional<Communication> findByIdWithDocument(@Param("id") UUID id);
 }
-

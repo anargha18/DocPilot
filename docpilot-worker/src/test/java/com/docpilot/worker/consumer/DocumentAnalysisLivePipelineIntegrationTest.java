@@ -1,14 +1,14 @@
 package com.docpilot.worker.consumer;
 
-import com.docpilot.common.domain.ActionType;
-import com.docpilot.common.domain.ActivityLog;
+import com.docpilot.common.domain.AuditAction;
+import com.docpilot.common.domain.AuditEvent;
 import com.docpilot.common.domain.Document;
 import com.docpilot.common.domain.DocumentAnalysis;
 import com.docpilot.common.domain.DocumentStatus;
 import com.docpilot.common.domain.OutboxEvent;
 import com.docpilot.common.event.DocumentUploadedEvent;
 import com.docpilot.common.event.KafkaTopics;
-import com.docpilot.common.repository.ActivityLogRepository;
+import com.docpilot.common.repository.AuditEventRepository;
 import com.docpilot.common.repository.DocumentAnalysisRepository;
 import com.docpilot.common.repository.DocumentRepository;
 import com.docpilot.common.repository.OutboxEventRepository;
@@ -61,7 +61,7 @@ class DocumentAnalysisLivePipelineIntegrationTest {
     private DocumentAnalysisRepository documentAnalysisRepository;
 
     @Autowired
-    private ActivityLogRepository activityLogRepository;
+    private AuditEventRepository auditEventRepository;
 
     @Autowired
     private OutboxEventRepository outboxEventRepository;
@@ -96,14 +96,7 @@ class DocumentAnalysisLivePipelineIntegrationTest {
         assertThat(storageKey).isNotBlank();
 
         // 2. Persist Document in UPLOADED status
-        Document doc = Document.builder()
-                .filename(filename)
-                .contentType("text/plain")
-                .fileSize((long) content.length())
-                .storageKey(storageKey)
-                .uploadTimestamp(Instant.now())
-                .status(DocumentStatus.UPLOADED)
-                .build();
+        Document doc = Document.uploaded(filename, storageKey, "text/plain", (long) content.length(), null, null, null);
         doc = documentRepository.save(doc);
         UUID docId = doc.getId();
 
@@ -114,7 +107,7 @@ class DocumentAnalysisLivePipelineIntegrationTest {
                 .storageKey(storageKey)
                 .contentType("text/plain")
                 .fileSize(doc.getFileSize())
-                .uploadTimestamp(doc.getUploadTimestamp())
+                .uploadTimestamp(doc.getCreatedAt())
                 .eventId(eventId)
                 .build();
 
@@ -140,13 +133,13 @@ class DocumentAnalysisLivePipelineIntegrationTest {
             assertThat(analysis.getRawExtractionJson()).contains("summary");
 
             Document updatedDoc = documentRepository.findById(docId).orElseThrow();
-            assertThat(updatedDoc.getStatus()).isEqualTo(DocumentStatus.ANALYZED);
+            assertThat(updatedDoc.getStatus()).isEqualTo(DocumentStatus.READY);
         });
 
         // 5. Verify ActivityLog
-        List<ActivityLog> logs = activityLogRepository.findByDocumentIdOrderByTimestampAsc(docId);
+        List<AuditEvent> logs = auditEventRepository.findByDocumentIdOrderByIdAsc(docId);
         assertThat(logs).isNotEmpty();
-        assertThat(logs).anyMatch(l -> ActionType.DOCUMENT_ANALYZED.name().equals(l.getActionType()));
+        assertThat(logs).anyMatch(l -> l.getAction() == AuditAction.DOCUMENT_ANALYZED);
 
         // 6. Verify OutboxEvent for document.analyzed
         List<OutboxEvent> outboxEvents = outboxEventRepository.findAll();

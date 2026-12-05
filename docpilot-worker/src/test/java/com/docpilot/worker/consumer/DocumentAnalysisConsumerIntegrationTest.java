@@ -1,14 +1,16 @@
 package com.docpilot.worker.consumer;
 
-import com.docpilot.common.domain.ActionType;
-import com.docpilot.common.domain.ActivityLog;
+import com.docpilot.common.testsupport.DomainFixtures;
+import com.docpilot.common.testsupport.PostgresTestDatabase;
+import com.docpilot.common.domain.AuditAction;
+import com.docpilot.common.domain.AuditEvent;
 import com.docpilot.common.domain.Document;
 import com.docpilot.common.domain.DocumentAnalysis;
 import com.docpilot.common.domain.DocumentStatus;
 import com.docpilot.common.domain.OutboxEvent;
 import com.docpilot.common.event.DocumentUploadedEvent;
 import com.docpilot.common.event.KafkaTopics;
-import com.docpilot.common.repository.ActivityLogRepository;
+import com.docpilot.common.repository.AuditEventRepository;
 import com.docpilot.common.repository.DocumentAnalysisRepository;
 import com.docpilot.common.repository.DocumentRepository;
 import com.docpilot.common.repository.OutboxEventRepository;
@@ -60,7 +62,7 @@ import static org.awaitility.Awaitility.await;
                 KafkaTopics.DOCUMENT_UPLOADED + KafkaTopics.DLQ_SUFFIX
         }
 )
-@Import(S3TestContainer.class)
+@Import({PostgresTestDatabase.class, S3TestContainer.class})
 class DocumentAnalysisConsumerIntegrationTest {
 
     @Autowired
@@ -73,7 +75,7 @@ class DocumentAnalysisConsumerIntegrationTest {
     private DocumentAnalysisRepository documentAnalysisRepository;
 
     @Autowired
-    private ActivityLogRepository activityLogRepository;
+    private AuditEventRepository auditEventRepository;
 
     @Autowired
     private OutboxEventRepository outboxEventRepository;
@@ -88,7 +90,7 @@ class DocumentAnalysisConsumerIntegrationTest {
     private ObjectMapper objectMapper;
 
     @Test
-    @DisplayName("DOD: Uploading a document results in populated DocumentAnalysis, status transition UPLOADED -> ANALYZED, activity log, and outbox event")
+    @DisplayName("DOD: Uploading a document results in populated DocumentAnalysis, status transition UPLOADED -> READY, audit event, and outbox event")
     void shouldSuccessfullyAnalyzeUploadedDocument() throws Exception {
         UUID eventId = UUID.randomUUID();
         String filename = "security-policy-update.txt";
@@ -100,14 +102,7 @@ class DocumentAnalysisConsumerIntegrationTest {
 
         String storageKey = storageService.upload(filename, contentText.getBytes(StandardCharsets.UTF_8), "text/plain");
 
-        Document doc = Document.builder()
-                .filename(filename)
-                .contentType("text/plain")
-                .fileSize((long) contentText.length())
-                .storageKey(storageKey)
-                .uploadTimestamp(Instant.now())
-                .status(DocumentStatus.UPLOADED)
-                .build();
+        Document doc = Document.uploaded(filename, storageKey, "text/plain", (long) contentText.length(), null, null, null);
         doc = documentRepository.save(doc);
         UUID docId = doc.getId();
 
@@ -117,7 +112,7 @@ class DocumentAnalysisConsumerIntegrationTest {
                 .storageKey(storageKey)
                 .contentType("text/plain")
                 .fileSize(doc.getFileSize())
-                .uploadTimestamp(doc.getUploadTimestamp())
+                .uploadTimestamp(doc.getCreatedAt())
                 .eventId(eventId)
                 .build();
 
@@ -144,13 +139,13 @@ class DocumentAnalysisConsumerIntegrationTest {
             assertThat(analysis.getRawExtractionJson()).contains("summary");
 
             Document refreshedDoc = documentRepository.findById(docId).orElseThrow();
-            assertThat(refreshedDoc.getStatus()).isEqualTo(DocumentStatus.ANALYZED);
+            assertThat(refreshedDoc.getStatus()).isEqualTo(DocumentStatus.READY);
         });
 
-        // Verify ActivityLog entry
-        List<ActivityLog> logs = activityLogRepository.findByDocumentIdOrderByTimestampAsc(docId);
+        // Verify audit trail
+        List<AuditEvent> logs = auditEventRepository.findByDocumentIdOrderByIdAsc(docId);
         assertThat(logs).isNotEmpty();
-        assertThat(logs).anyMatch(l -> ActionType.DOCUMENT_ANALYZED.name().equals(l.getActionType()));
+        assertThat(logs).anyMatch(l -> l.getAction() == AuditAction.DOCUMENT_ANALYZED);
 
         // Verify OutboxEvent entry
         List<OutboxEvent> outboxEvents = outboxEventRepository.findAll();
@@ -171,14 +166,7 @@ class DocumentAnalysisConsumerIntegrationTest {
         UUID eventId = UUID.randomUUID();
         String filename = "corrupted-dlq-fail.pdf";
 
-        Document doc = Document.builder()
-                .filename(filename)
-                .contentType("application/pdf")
-                .fileSize(256L)
-                .storageKey("documents/" + UUID.randomUUID() + "/nonexistent.pdf")
-                .uploadTimestamp(Instant.now())
-                .status(DocumentStatus.UPLOADED)
-                .build();
+        Document doc = Document.uploaded(filename, "documents/" + UUID.randomUUID() + "/nonexistent.pdf", "application/pdf", 256L, null, null, null);
         doc = documentRepository.save(doc);
         UUID docId = doc.getId();
 
@@ -188,7 +176,7 @@ class DocumentAnalysisConsumerIntegrationTest {
                 .storageKey(doc.getStorageKey())
                 .contentType("application/pdf")
                 .fileSize(doc.getFileSize())
-                .uploadTimestamp(doc.getUploadTimestamp())
+                .uploadTimestamp(doc.getCreatedAt())
                 .eventId(eventId)
                 .build();
 
@@ -211,9 +199,10 @@ class DocumentAnalysisConsumerIntegrationTest {
         });
 
         // Verify failure logged in ActivityLog
-        List<ActivityLog> logs = activityLogRepository.findByDocumentIdOrderByTimestampAsc(docId);
+        List<AuditEvent> logs = auditEventRepository.findByDocumentIdOrderByIdAsc(docId);
         assertThat(logs).isNotEmpty();
-        assertThat(logs).anyMatch(l -> ActionType.FAILED.name().equals(l.getActionType()) && l.getDetails().contains("failed"));
+        assertThat(logs).anyMatch(l -> l.getAction() == AuditAction.DOCUMENT_ANALYSIS_FAILED && l.getPayload().contains("reason"));
+        assertThat(documentRepository.findById(docId).orElseThrow().getFailureReason()).isNotBlank();
     }
 
     @Test
@@ -225,14 +214,7 @@ class DocumentAnalysisConsumerIntegrationTest {
 
         String storageKey = storageService.upload(filename, contentText.getBytes(StandardCharsets.UTF_8), "text/plain");
 
-        Document doc = Document.builder()
-                .filename(filename)
-                .contentType("text/plain")
-                .fileSize((long) contentText.length())
-                .storageKey(storageKey)
-                .uploadTimestamp(Instant.now())
-                .status(DocumentStatus.UPLOADED)
-                .build();
+        Document doc = Document.uploaded(filename, storageKey, "text/plain", (long) contentText.length(), null, null, null);
         doc = documentRepository.save(doc);
         UUID docId = doc.getId();
 
@@ -242,7 +224,7 @@ class DocumentAnalysisConsumerIntegrationTest {
                 .storageKey(storageKey)
                 .contentType("text/plain")
                 .fileSize(doc.getFileSize())
-                .uploadTimestamp(doc.getUploadTimestamp())
+                .uploadTimestamp(doc.getCreatedAt())
                 .eventId(eventId)
                 .build();
 
@@ -271,5 +253,33 @@ class DocumentAnalysisConsumerIntegrationTest {
 
         // Ensure analysis count has NOT increased
         assertThat(documentAnalysisRepository.count()).isEqualTo(initialAnalysisCount);
+    }
+
+    @Test
+    @DisplayName("A late upload event for a READY document (new event id) is skipped: the document is never pulled back")
+    void shouldNotReprocessReadyDocument() throws Exception {
+        Document doc = documentRepository.save(DomainFixtures.readyDocument("already-analyzed.txt"));
+        UUID docId = doc.getId();
+        UUID eventId = UUID.randomUUID();
+        DocumentUploadedEvent event = DocumentUploadedEvent.builder()
+                .documentId(docId)
+                .filename(doc.getFilename())
+                .storageKey(doc.getStorageKey())
+                .contentType(doc.getContentType())
+                .fileSize(doc.getFileSize())
+                .eventId(eventId)
+                .build();
+        ProducerRecord<Object, Object> record = new ProducerRecord<>(KafkaTopics.DOCUMENT_UPLOADED, docId.toString(),
+                objectMapper.writeValueAsString(event));
+        record.headers().add(new RecordHeader("X-Event-Id", eventId.toString().getBytes(StandardCharsets.UTF_8)));
+
+        kafkaTemplate.send(record).get(5, TimeUnit.SECONDS);
+        Thread.sleep(1500);
+
+        Document after = documentRepository.findById(docId).orElseThrow();
+        assertThat(after.getStatus()).isEqualTo(DocumentStatus.READY);
+        assertThat(after.getVersion()).isEqualTo(doc.getVersion());
+        assertThat(documentAnalysisRepository.findByDocumentId(docId)).isEmpty();
+        assertThat(auditEventRepository.findByDocumentIdOrderByIdAsc(docId)).isEmpty();
     }
 }

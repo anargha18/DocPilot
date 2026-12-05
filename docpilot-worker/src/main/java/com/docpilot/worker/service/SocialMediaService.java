@@ -51,7 +51,7 @@ public class SocialMediaService {
             return DeliveryOutcome.SKIPPED;
         }
 
-        String content = claimed.get().getEffectiveContent();
+        String content = claimed.get().getBody();
         try {
             String postId = protectedCalls.call(circuitBreaker, timeLimiter, () -> xApiClient.postTweet(content));
             deliveryState.markSent(communicationId, eventId, consumerName, "X", postId);

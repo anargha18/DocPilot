@@ -11,5 +11,5 @@ import java.util.UUID;
 @Repository
 public interface DocumentRepository extends JpaRepository<Document, UUID> {
     List<Document> findByStatus(DocumentStatus status);
-    List<Document> findAllByOrderByUploadTimestampDesc();
+    List<Document> findAllByOrderByCreatedAtDesc();
 }

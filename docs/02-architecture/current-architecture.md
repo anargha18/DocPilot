@@ -46,7 +46,7 @@ sequenceDiagram
     participant L as LLM / embeddings
     U->>A: POST /api/documents (multipart)
     A->>S: PutObject (outside any DB transaction; 503 if storage is down)
-    A->>D: TX: insert document(UPLOADED), activity_log, outbox(document.uploaded)
+    A->>D: TX: insert document(UPLOADED, checksum), audit_event, outbox(document.uploaded)
     A-->>U: 201 DocumentResponse
     loop every 1 s (API and worker)
         A->>D: lock unpublished outbox rows (SKIP LOCKED)
@@ -54,12 +54,12 @@ sequenceDiagram
         A->>D: mark published
     end
     K->>W: document.uploaded
-    W->>D: TX: status ANALYZING
+    W->>D: TX: status PROCESSING (skip if already READY)
     W->>S: download (no TX)
     W->>W: Tika extract text
-    W->>L: replace chunks in vector_store (delete + embed)
+    W->>L: replace chunks in document_chunks (delete + embed)
     W->>L: analyze (structured output)
-    W->>D: TX: claim processed_events, document_analyses, status ANALYZED, activity_log, outbox(document.analyzed)
+    W->>D: TX: claim processed_events, document_analyses, status READY, audit_event, outbox(document.analyzed)
 ```
 
 ### 2. Generate, edit, approve, deliver
@@ -74,22 +74,22 @@ sequenceDiagram
     U->>A: POST /api/documents/{id}/communications {type}
     A->>D: similarity search (same document)
     A->>L: generate draft (synchronous with retries, no DB TX; F-05 → Phase 4)
-    A->>D: TX: communication(DRAFT), doc PENDING_APPROVAL if ANALYZED, outbox(content.generated)
+    A->>D: TX: communication(DRAFT) + revision 1, audit_event, outbox(content.generated)
     A-->>U: 201 draft
-    U->>A: PATCH /api/communications/{id} (one edit allowed)
+    U->>A: PATCH /api/communications/{id} (one edit allowed → revision 2)
     U->>A: POST /api/communications/{id}/approve
-    A->>D: TX: communication APPROVED, doc APPROVED, outbox(content.approved)
+    A->>D: TX: communication APPROVED, audit_event, outbox(content.approved)
     A->>K: relay publishes content.approved
     K->>W: email group and social group both receive it
     W->>D: TX: claim APPROVED/FAILED → SENDING (optimistic lock)
     W->>W: send via SMTP / X (circuit breaker + timeout, no DB TX)
-    W->>D: TX: SENT (+ document SENT) or FAILED, activity_log, outbox(communication.sent/failed)
+    W->>D: TX: SENT or FAILED (+ delivery facts), audit_event, outbox(communication.sent/failed)
 ```
 
-## Lifecycle states (as-is)
+## Lifecycle states (Phase 3, [ADR-0007](../adr/0007-separate-lifecycles-rich-domain-model.md))
 
-- **Document:** `UPLOADED → ANALYZING → ANALYZED → PENDING_APPROVAL → APPROVED → SENT`; analysis failure → `FAILED`. Generation failures no longer change the document; an approved/sent document is never pulled back. (Full separation of document and communication lifecycles: Phase 3.)
-- **Communication:** `DRAFT → EDITED → APPROVED → SENDING → SENT | FAILED`, `FAILED → SENDING` on retry; `DRAFT/EDITED → REJECTED` (document returns to `ANALYZED` only if it was `PENDING_APPROVAL`).
+- **Document:** `UPLOADED → PROCESSING → READY | FAILED`; `FAILED → PROCESSING` on retry/replay. `READY` is terminal. Communications never change their document.
+- **Communication:** `DRAFT → APPROVED → SENDING → SENT | FAILED`, `FAILED → SENDING` on retry, `DRAFT → REJECTED`. The single user edit keeps `DRAFT` and stores revision 2. Rules live in the `Document` / `Communication` entities.
 
 ## Cross-cutting
 - **Security:** stateless JWT (HS256), roles `USER`, `ADMIN`; `/api/admin/**` requires `ADMIN`.

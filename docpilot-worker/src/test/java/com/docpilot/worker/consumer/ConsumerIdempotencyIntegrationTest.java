@@ -1,7 +1,9 @@
 package com.docpilot.worker.consumer;
 
-import com.docpilot.common.domain.ActionType;
-import com.docpilot.common.domain.ActivityLog;
+import com.docpilot.common.testsupport.DomainFixtures;
+import com.docpilot.common.testsupport.PostgresTestDatabase;
+import com.docpilot.common.domain.AuditAction;
+import com.docpilot.common.domain.AuditEvent;
 import com.docpilot.common.domain.Communication;
 import com.docpilot.common.domain.CommunicationStatus;
 import com.docpilot.common.domain.CommunicationType;
@@ -13,7 +15,7 @@ import com.docpilot.common.event.ContentApprovedEvent;
 import com.docpilot.common.event.DocumentUploadedEvent;
 import com.docpilot.common.event.KafkaTopics;
 import com.docpilot.common.idempotency.IdempotentConsumerService;
-import com.docpilot.common.repository.ActivityLogRepository;
+import com.docpilot.common.repository.AuditEventRepository;
 import com.docpilot.common.repository.CommunicationRepository;
 import com.docpilot.common.repository.DocumentAnalysisRepository;
 import com.docpilot.common.repository.DocumentRepository;
@@ -83,7 +85,7 @@ import static org.mockito.Mockito.verify;
                 KafkaTopics.COMMUNICATION_FAILED
         }
 )
-@Import(S3TestContainer.class)
+@Import({PostgresTestDatabase.class, S3TestContainer.class})
 class ConsumerIdempotencyIntegrationTest {
 
     private static GreenMail greenMail;
@@ -122,7 +124,7 @@ class ConsumerIdempotencyIntegrationTest {
     private CommunicationRepository communicationRepository;
 
     @Autowired
-    private ActivityLogRepository activityLogRepository;
+    private AuditEventRepository auditEventRepository;
 
     @Autowired
     private OutboxEventRepository outboxEventRepository;
@@ -155,14 +157,7 @@ class ConsumerIdempotencyIntegrationTest {
         String content = "DocPilot Q4 Strategy: Scaling distributed processing and AI content automation.";
         String storageKey = storageService.upload(filename, content.getBytes(StandardCharsets.UTF_8), "text/plain");
 
-        Document doc = Document.builder()
-                .filename(filename)
-                .contentType("text/plain")
-                .fileSize((long) content.length())
-                .storageKey(storageKey)
-                .uploadTimestamp(Instant.now())
-                .status(DocumentStatus.UPLOADED)
-                .build();
+        Document doc = Document.uploaded(filename, storageKey, "text/plain", (long) content.length(), null, null, null);
         doc = documentRepository.save(doc);
         UUID docId = doc.getId();
 
@@ -172,7 +167,7 @@ class ConsumerIdempotencyIntegrationTest {
                 .storageKey(storageKey)
                 .contentType("text/plain")
                 .fileSize(doc.getFileSize())
-                .uploadTimestamp(doc.getUploadTimestamp())
+                .uploadTimestamp(doc.getCreatedAt())
                 .eventId(eventId)
                 .build();
 
@@ -190,12 +185,12 @@ class ConsumerIdempotencyIntegrationTest {
         // Await 1st processing
         await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> {
             Document refreshed = documentRepository.findById(docId).orElseThrow();
-            assertThat(refreshed.getStatus()).isEqualTo(DocumentStatus.ANALYZED);
+            assertThat(refreshed.getStatus()).isEqualTo(DocumentStatus.READY);
             assertThat(documentAnalysisRepository.findByDocumentId(docId)).isPresent();
         });
 
         long initialAnalysisCount = documentAnalysisRepository.count();
-        long initialActivityLogCount = activityLogRepository.findByDocumentIdOrderByTimestampAsc(docId).size();
+        long initialActivityLogCount = auditEventRepository.findByDocumentIdOrderByIdAsc(docId).size();
         long initialOutboxCount = outboxEventRepository.count();
 
         // Send 2nd duplicate Kafka message
@@ -206,7 +201,7 @@ class ConsumerIdempotencyIntegrationTest {
 
         // Verify NO duplicate DB writes
         assertThat(documentAnalysisRepository.count()).isEqualTo(initialAnalysisCount);
-        assertThat(activityLogRepository.findByDocumentIdOrderByTimestampAsc(docId).size()).isEqualTo(initialActivityLogCount);
+        assertThat(auditEventRepository.findByDocumentIdOrderByIdAsc(docId).size()).isEqualTo(initialActivityLogCount);
         assertThat(outboxEventRepository.count()).isEqualTo(initialOutboxCount);
         assertThat(processedEventRepository.existsByEventIdAndConsumerName(eventId.toString(), DocumentAnalysisConsumer.CONSUMER_NAME))
                 .isTrue();
@@ -216,22 +211,11 @@ class ConsumerIdempotencyIntegrationTest {
     @DisplayName("DOD Idempotency 2: Replaying content.approved twice for EMAIL to EmailDeliveryConsumer results in NO duplicate email and NO duplicate DB write")
     void shouldEnforceIdempotencyForEmailDeliveryConsumer() throws Exception {
         UUID eventId = UUID.randomUUID();
-        Document doc = Document.builder()
-                .filename("q4-email-announcement.pdf")
-                .contentType("application/pdf")
-                .fileSize(1024L)
-                .storageKey("documents/" + UUID.randomUUID() + "/email.pdf")
-                .status(DocumentStatus.APPROVED)
-                .build();
+        Document doc = DomainFixtures.ready(Document.uploaded("q4-email-announcement.pdf", "documents/" + UUID.randomUUID() + "/email.pdf", "application/pdf", 1024L, null, null, null));
         doc = documentRepository.save(doc);
 
         String emailContent = "Subject: Q4 Milestone Reached\n\nDear Team, we exceeded our Q4 milestones!";
-        Communication comm = Communication.builder()
-                .document(doc)
-                .type(CommunicationType.EMAIL)
-                .generatedContent(emailContent)
-                .status(CommunicationStatus.APPROVED)
-                .build();
+        Communication comm = DomainFixtures.approved(DomainFixtures.draftFromText(doc, CommunicationType.EMAIL, emailContent));
         comm = communicationRepository.save(comm);
         UUID commId = comm.getId();
 
@@ -266,8 +250,8 @@ class ConsumerIdempotencyIntegrationTest {
         MimeMessage[] messages = greenMail.getReceivedMessages();
         assertThat(messages).hasSize(1);
 
-        long initialActivityLogs = activityLogRepository.findByDocumentIdOrderByTimestampAsc(doc.getId()).stream()
-                .filter(l -> ActionType.EMAIL_SENT.name().equals(l.getActionType()))
+        long initialActivityLogs = auditEventRepository.findByDocumentIdOrderByIdAsc(doc.getId()).stream()
+                .filter(l -> l.getAction() == AuditAction.COMMUNICATION_SENT)
                 .count();
         long initialSentOutbox = outboxEventRepository.findAll().stream()
                 .filter(oe -> KafkaTopics.COMMUNICATION_SENT.equals(oe.getEventType()) && commId.toString().equals(oe.getAggregateId()))
@@ -285,8 +269,8 @@ class ConsumerIdempotencyIntegrationTest {
         // Crucial assertions: NO duplicate email sent, NO duplicate DB writes
         assertThat(greenMail.getReceivedMessages()).hasSize(1);
 
-        long subsequentActivityLogs = activityLogRepository.findByDocumentIdOrderByTimestampAsc(doc.getId()).stream()
-                .filter(l -> ActionType.EMAIL_SENT.name().equals(l.getActionType()))
+        long subsequentActivityLogs = auditEventRepository.findByDocumentIdOrderByIdAsc(doc.getId()).stream()
+                .filter(l -> l.getAction() == AuditAction.COMMUNICATION_SENT)
                 .count();
         long subsequentSentOutbox = outboxEventRepository.findAll().stream()
                 .filter(oe -> KafkaTopics.COMMUNICATION_SENT.equals(oe.getEventType()) && commId.toString().equals(oe.getAggregateId()))
@@ -302,22 +286,11 @@ class ConsumerIdempotencyIntegrationTest {
     @DisplayName("DOD Idempotency 3: Replaying content.approved twice for SOCIAL to SocialMediaDeliveryConsumer results in NO duplicate tweet and NO duplicate DB write")
     void shouldEnforceIdempotencyForSocialMediaDeliveryConsumer() throws Exception {
         UUID eventId = UUID.randomUUID();
-        Document doc = Document.builder()
-                .filename("social-launch.pdf")
-                .contentType("application/pdf")
-                .fileSize(512L)
-                .storageKey("documents/" + UUID.randomUUID() + "/social.pdf")
-                .status(DocumentStatus.APPROVED)
-                .build();
+        Document doc = DomainFixtures.ready(Document.uploaded("social-launch.pdf", "documents/" + UUID.randomUUID() + "/social.pdf", "application/pdf", 512L, null, null, null));
         doc = documentRepository.save(doc);
 
         String tweetContent = "Announcing DocPilot 2.0 with hardened distributed reliability! #DocPilot #AI";
-        Communication comm = Communication.builder()
-                .document(doc)
-                .type(CommunicationType.SOCIAL)
-                .generatedContent(tweetContent)
-                .status(CommunicationStatus.APPROVED)
-                .build();
+        Communication comm = DomainFixtures.approved(DomainFixtures.draftFromText(doc, CommunicationType.SOCIAL, tweetContent));
         comm = communicationRepository.save(comm);
         UUID commId = comm.getId();
 
@@ -350,8 +323,8 @@ class ConsumerIdempotencyIntegrationTest {
 
         verify(xApiClient, times(1)).postTweet(anyString());
 
-        long initialActivityLogs = activityLogRepository.findByDocumentIdOrderByTimestampAsc(doc.getId()).stream()
-                .filter(l -> ActionType.SOCIAL_SENT.name().equals(l.getActionType()))
+        long initialActivityLogs = auditEventRepository.findByDocumentIdOrderByIdAsc(doc.getId()).stream()
+                .filter(l -> l.getAction() == AuditAction.COMMUNICATION_SENT)
                 .count();
         long initialSentOutbox = outboxEventRepository.findAll().stream()
                 .filter(oe -> KafkaTopics.COMMUNICATION_SENT.equals(oe.getEventType()) && commId.toString().equals(oe.getAggregateId()))
@@ -369,8 +342,8 @@ class ConsumerIdempotencyIntegrationTest {
         // Crucial assertions: NO duplicate tweet call, NO duplicate DB writes
         verify(xApiClient, times(1)).postTweet(anyString());
 
-        long subsequentActivityLogs = activityLogRepository.findByDocumentIdOrderByTimestampAsc(doc.getId()).stream()
-                .filter(l -> ActionType.SOCIAL_SENT.name().equals(l.getActionType()))
+        long subsequentActivityLogs = auditEventRepository.findByDocumentIdOrderByIdAsc(doc.getId()).stream()
+                .filter(l -> l.getAction() == AuditAction.COMMUNICATION_SENT)
                 .count();
         long subsequentSentOutbox = outboxEventRepository.findAll().stream()
                 .filter(oe -> KafkaTopics.COMMUNICATION_SENT.equals(oe.getEventType()) && commId.toString().equals(oe.getAggregateId()))

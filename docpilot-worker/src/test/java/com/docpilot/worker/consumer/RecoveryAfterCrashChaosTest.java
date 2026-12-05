@@ -1,7 +1,9 @@
 package com.docpilot.worker.consumer;
 
-import com.docpilot.common.domain.ActionType;
-import com.docpilot.common.domain.ActivityLog;
+import com.docpilot.common.testsupport.PostgresTestDatabase;
+import com.docpilot.common.domain.AuditAction;
+import com.docpilot.common.domain.AuditEntityType;
+import com.docpilot.common.domain.AuditEvent;
 import com.docpilot.common.domain.Communication;
 import com.docpilot.common.domain.CommunicationStatus;
 import com.docpilot.common.domain.CommunicationType;
@@ -13,7 +15,7 @@ import com.docpilot.common.event.DocumentUploadedEvent;
 import com.docpilot.common.event.KafkaTopics;
 import com.docpilot.common.idempotency.IdempotentConsumerService;
 import com.docpilot.common.outbox.OutboxRelay;
-import com.docpilot.common.repository.ActivityLogRepository;
+import com.docpilot.common.repository.AuditEventRepository;
 import com.docpilot.common.repository.CommunicationRepository;
 import com.docpilot.common.repository.DocumentAnalysisRepository;
 import com.docpilot.common.repository.DocumentRepository;
@@ -73,7 +75,7 @@ import static org.awaitility.Awaitility.await;
                 KafkaTopics.DOCUMENT_UPLOADED + KafkaTopics.DLQ_SUFFIX
         }
 )
-@Import(S3TestContainer.class)
+@Import({PostgresTestDatabase.class, S3TestContainer.class})
 class RecoveryAfterCrashChaosTest {
 
     @Autowired
@@ -86,7 +88,7 @@ class RecoveryAfterCrashChaosTest {
     private DocumentAnalysisRepository documentAnalysisRepository;
 
     @Autowired
-    private ActivityLogRepository activityLogRepository;
+    private AuditEventRepository auditEventRepository;
 
     @Autowired
     private OutboxEventRepository outboxEventRepository;
@@ -117,14 +119,7 @@ class RecoveryAfterCrashChaosTest {
         String content = "Annual Strategic Plan: Cloud-native resilience and zero-data-loss architecture.";
         String storageKey = storageService.upload(filename, content.getBytes(StandardCharsets.UTF_8), "text/plain");
 
-        Document doc = Document.builder()
-                .filename(filename)
-                .contentType("text/plain")
-                .fileSize((long) content.length())
-                .storageKey(storageKey)
-                .uploadTimestamp(Instant.now())
-                .status(DocumentStatus.UPLOADED)
-                .build();
+        Document doc = Document.uploaded(filename, storageKey, "text/plain", (long) content.length(), null, null, null);
         doc = documentRepository.save(doc);
         UUID docId = doc.getId();
 
@@ -135,16 +130,11 @@ class RecoveryAfterCrashChaosTest {
             txTemplate.executeWithoutResult(status -> {
                 // Partial write: update document status and save a temporary log
                 Document loaded = documentRepository.findById(docId).orElseThrow();
-                loaded.setStatus(DocumentStatus.ANALYZING);
+                loaded.startProcessing();
                 documentRepository.save(loaded);
-
-                ActivityLog partialLog = ActivityLog.builder()
-                        .documentId(docId)
-                        .actionType(ActionType.DOCUMENT_ANALYZED)
-                        .details("Partial write before catastrophic crash")
-                        .timestamp(Instant.now())
-                        .build();
-                activityLogRepository.save(partialLog);
+                auditEventRepository.save(new AuditEvent(docId, AuditEntityType.DOCUMENT, docId,
+                        AuditAction.DOCUMENT_ANALYZED, "system", "Partial write before catastrophic crash", "{}", null,
+                        Instant.now()));
 
                 // CRASH OCCURS! (Simulate SIGKILL / power outage / unhandled fatal container crash)
                 throw new RuntimeException("CHAOS SIMULATION: Container killed mid-transaction!");
@@ -154,8 +144,8 @@ class RecoveryAfterCrashChaosTest {
         // 2. VERIFY ATOMICITY: Partial write was completely rolled back!
         Document docAfterCrash = documentRepository.findById(docId).orElseThrow();
         assertThat(docAfterCrash.getStatus()).isEqualTo(DocumentStatus.UPLOADED);
-        List<ActivityLog> logsAfterCrash = activityLogRepository.findByDocumentIdOrderByTimestampAsc(docId);
-        assertThat(logsAfterCrash).noneMatch(l -> l.getDetails().contains("Partial write before catastrophic crash"));
+        List<AuditEvent> logsAfterCrash = auditEventRepository.findByDocumentIdOrderByIdAsc(docId);
+        assertThat(logsAfterCrash).noneMatch(l -> "Partial write before catastrophic crash".equals(l.getSummary()));
         assertThat(processedEventRepository.existsByEventIdAndConsumerName(eventId.toString(), DocumentAnalysisConsumer.CONSUMER_NAME))
                 .isFalse();
 
@@ -167,7 +157,7 @@ class RecoveryAfterCrashChaosTest {
                 .storageKey(storageKey)
                 .contentType("text/plain")
                 .fileSize(doc.getFileSize())
-                .uploadTimestamp(doc.getUploadTimestamp())
+                .uploadTimestamp(doc.getCreatedAt())
                 .eventId(eventId)
                 .build();
 
@@ -183,20 +173,20 @@ class RecoveryAfterCrashChaosTest {
         // 4. VERIFY RECOVERY: Document is fully analyzed with no missing work
         await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> {
             Document recoveredDoc = documentRepository.findById(docId).orElseThrow();
-            assertThat(recoveredDoc.getStatus()).isEqualTo(DocumentStatus.ANALYZED);
+            assertThat(recoveredDoc.getStatus()).isEqualTo(DocumentStatus.READY);
             assertThat(documentAnalysisRepository.findByDocumentId(docId)).isPresent();
         });
 
         // 5. VERIFY NO DUPLICATION:
         // Even if the message is redelivered again after recovery, work is not duplicated
         long analysisCount = documentAnalysisRepository.count();
-        int activityLogCount = activityLogRepository.findByDocumentIdOrderByTimestampAsc(docId).size();
+        int activityLogCount = auditEventRepository.findByDocumentIdOrderByIdAsc(docId).size();
 
         kafkaTemplate.send(record).get(5, TimeUnit.SECONDS);
         Thread.sleep(1500);
 
         assertThat(documentAnalysisRepository.count()).isEqualTo(analysisCount);
-        assertThat(activityLogRepository.findByDocumentIdOrderByTimestampAsc(docId).size()).isEqualTo(activityLogCount);
+        assertThat(auditEventRepository.findByDocumentIdOrderByIdAsc(docId).size()).isEqualTo(activityLogCount);
         assertThat(processedEventRepository.existsByEventIdAndConsumerName(eventId.toString(), DocumentAnalysisConsumer.CONSUMER_NAME))
                 .isTrue();
     }

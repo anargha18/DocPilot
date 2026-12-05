@@ -23,7 +23,7 @@ Status column: ✅ fixed · ⏳ open (planned phase in brackets).
 | F-07 | Idempotency is check-then-act across separate transactions → duplicate side effects (e.g. duplicate email) on crash or concurrency. | `IdempotentConsumerService` + consumers | ✅ Phase 2 (claim inside the business transaction; delivery state machine) |
 | F-08 | Outbox relay: no `FOR UPDATE SKIP LOCKED` (multi-replica duplicates), synchronous `send().get()` per row inside a DB transaction, published rows never purged. Worker relay config is dead (no `@EnableScheduling` in worker). | `OutboxRelay` | ✅ Phase 2 (SKIP LOCKED, async batch, retention cleanup, runs in API and worker) |
 | F-09 | Retry amplification: `RetryHelper` (3) inside circuit breaker inside Kafka `DefaultErrorHandler` (3) → up to 9 SMTP attempts; 3 s time limiter fires mid-backoff. | worker delivery | ✅ Phase 2 (single retry layer; `Future`-based time limiter; Spring Framework 7 retry) |
-| F-10 | Status bugs: generating on a non-`ANALYZED` document marks it `FAILED` permanently; one AI failure kills the document; after approval the other channel cannot be generated; `DocumentStatus.SENT` never set. | `ContentGenerationService`, `CommunicationReviewService` | ✅ Phase 2 (no status damage on invalid/failed generation; SENT set; other channel allowed). Lifecycle separation: Phase 3 |
+| F-10 | Status bugs: generating on a non-`ANALYZED` document marks it `FAILED` permanently; one AI failure kills the document; after approval the other channel cannot be generated; `DocumentStatus.SENT` never set. | `ContentGenerationService`, `CommunicationReviewService` | ✅ Phase 2 (no status damage on invalid/failed generation; other channel allowed) + Phase 3 (separate document/communication lifecycles, ADR-0007) |
 | F-11 | Security: no ownership checks (any user reads/approves any document); in-memory users with "password"; JWT secret committed (yml + `k8s/02-secret.yaml`); CORS `*` with credentials; 500 responses leak exception messages; no upload size/MIME validation; client filename used unsanitized in storage key; rate limiter never wired. | API | ⏳ [5] |
 | F-12 | Two IDs per event (`X-Event-Id` header = outbox id, payload `eventId` = another UUID); `DocumentUploadedEvent.eventId` never set; no schema versioning. | events | ✅ Phase 2 (event id = outbox id; `X-Schema-Version` header) |
 
@@ -33,10 +33,10 @@ Status column: ✅ fixed · ⏳ open (planned phase in brackets).
 |---|---|---|
 | F-13 | `docpilot-common` is a catch-all (domain, business services, AI, Kafka, outbox, storage): API ships OpenAI/pgvector, worker ships Spring MVC. | ⏳ [4] |
 | F-14 | Shared database with Flyway run by both apps; no single schema owner. | ⏳ [4] |
-| F-15 | Anemic domain model; state transitions are scattered `if` chains. | ⏳ [3] |
-| F-16 | Copy-paste: Email/Social services ~90% identical; three consumers repeat header parsing/idempotency. | ⏳ [3]/[4] |
+| F-15 | Anemic domain model; state transitions are scattered `if` chains. | ✅ Phase 3 (entities own their state machines; no public setters; ADR-0007) |
+| F-16 | Copy-paste: Email/Social services ~90% identical; three consumers repeat header parsing/idempotency. | ⏳ [4] (Phase 3 removed `CommunicationExecutionService`; Email/Social now differ only in the provider call) |
 | F-17 | Hand-written tracing (`DocPilotTracer`, 276 lines) with duplicated `if (tracer != null)` code paths in every service; Micrometer Observation already provides this. | ⏳ [4] |
-| F-18 | Inline fully qualified class names; controller uses repository directly; not-found → 400 (`IllegalArgumentException`); duplicate routes `/api` + `/api/v1` + aliases; no pagination. | ⏳ [3]/[4] |
+| F-18 | Inline fully qualified class names; controller uses repository directly; not-found → 400 (`IllegalArgumentException`); duplicate routes `/api` + `/api/v1` + aliases; no pagination. | Partly ✅ Phase 3 (not-found → 404; controllers use services, not repositories); routes/pagination ⏳ [4] |
 | F-19 | AI: whole document sent to LLM (context overflow); no prompt-injection delimiters; email subject parsed from free text; RAG only over the same, already-summarized document; prompts unversioned; no evals or token/cost tracking; social truncation can split emoji. | ⏳ [7] |
 | F-20 | No SMTP server in Compose → email delivery always fails in Docker. X client is a stub that fabricates IDs. | ⏳ [7] |
 | F-21 | Config: unpinned images (`latest`); k8s single replica, no HPA/Ingress, plain-text secrets in git. | Partly ✅ Phase 1 (infra images pinned); rest ⏳ [8] |
@@ -44,20 +44,20 @@ Status column: ✅ fixed · ⏳ open (planned phase in brackets).
 | F-23 | Spring Boot 3.3 is out of OSS support; Java 21 → 25 LTS available. | ✅ Phase 1 (Java 25, Boot 4.2.0, Spring AI 2.1.0) |
 | F-24 | README/PROJECT.md describe features that do not exist (HPA, real X API, horizontal scaling). | ⏳ [9] (status noted in [../status.md](../status.md)) |
 | F-25 | Duplicates / dead code: worker `ai/Mock*` subclasses, `Document.getFileName/setFileName`, three Dockerfiles, duplicate Grafana dashboard folder, misnested worker docker-profile config. | ✅ Phase 0 |
-| F-26 | API and worker tests run on H2 while production is Postgres (dialect/feature drift, e.g. JSONB, pgvector, `SKIP LOCKED`). | ⏳ [2]/[3] |
+| F-26 | API and worker tests run on H2 while production is Postgres (dialect/feature drift, e.g. JSONB, pgvector, `SKIP LOCKED`). | ✅ Phase 3 (H2 removed; `PostgresTestDatabase`: fresh Postgres database per Spring context, Flyway + validate) |
 | F-27 | (Found 2026-11-29) `SecurityAuthenticationIntegrationTest`, `DocumentAnalysisLivePipelineIntegrationTest`, `PgVectorAnalysisIntegrationTest` silently need the local Compose stack (Postgres :5432, Redis :6379, Kafka, MinIO); they fail when it is not running. | ✅ Phase 1 (Testcontainers) |
 | F-28 | (Found 2026-11-29) MinIO no longer publishes `minio/minio` / `minio/mc` images; Compose, k8s and one Testcontainers test only work with a locally cached image. | ✅ Phase 2 (AWS SDK v2 S3 client + RustFS; ADR-0006) |
 
-## Database findings (to be addressed in Phase 3)
+## Database findings (Phase 3)
 
-| Table | Problem | Proposed change |
-|---|---|---|
-| *(missing)* `users` | Users only in memory; documents have no owner | `users(id, email, password_hash, role, …)` + `owner_id` FKs |
-| `documents` | Status mixes document and communication lifecycles; `upload_timestamp` duplicates `created_at`; `trace_parent` stored on an entity | Document-only lifecycle (`UPLOADED→PROCESSING→READY/FAILED`), `checksum_sha256`, `deleted_at` |
-| `document_analyses` | Key facts only inside raw JSON; no model provenance | `key_facts JSONB`, `model`, `prompt_version`, `tokens_in/out`, `latency_ms` |
-| `vector_store` | `metadata JSON` (not JSONB), no FK → orphans on delete, duplicates on reprocess | Own `document_chunks(document_id FK CASCADE, chunk_index, content, embedding, …)` with `UNIQUE(document_id, chunk_index)` |
-| `communications` | Subject parsed from text; no recipients/sent_at/external_id/failure reason; `edited` + `edit_count` + status `EDITED` redundant | Structured `subject`/`body`, `recipients`, `approved_by/at`, `sent_at`, `external_id`, `failure_reason`; lifecycle `REQUESTED→GENERATING→DRAFT→APPROVED→SENDING→SENT/FAILED`; `communication_revisions` |
-| `activity_logs` | No actor; free-text details; unconstrained action type | `audit_events(actor_id, entity_type, entity_id, action, payload JSONB, occurred_at)`, append-only |
-| `outbox_events` | Boolean flag only; no retry info; never cleaned | `published_at`, `attempts`, `last_error`, partial index `WHERE published_at IS NULL`, cleanup job |
-| `processed_events` | Surrogate id + redundant index | Composite PK `(consumer_name, event_id)`, TTL cleanup |
-| *(new)* `ai_invocations` | No AI cost/latency visibility | Per-call model, tokens, latency, cost |
+| Table | Problem | Proposed change | Status |
+|---|---|---|---|
+| *(missing)* `users` | Users only in memory; documents have no owner | `users(id, email, password_hash, role, …)` + `owner_id` FKs | ⏳ Phase 5 (with authentication) |
+| `documents` | Status mixes document and communication lifecycles; `upload_timestamp` duplicates `created_at`; `trace_parent` stored on an entity | Document-only lifecycle (`UPLOADED→PROCESSING→READY/FAILED`), `checksum_sha256`, `deleted_at` | ✅ V8 (lifecycle, `checksum_sha256`, `failure_reason`, `upload_timestamp` dropped); `deleted_at` deferred (no delete feature); `trace_parent` → Phase 4 |
+| `document_analyses` | Key facts only inside raw JSON; no model provenance | `key_facts JSONB`, `model`, `prompt_version`, `tokens_in/out`, `latency_ms` | ✅ V8 `key_facts`; provenance columns → Phase 7 |
+| `vector_store` | `metadata JSON` (not JSONB), no FK → orphans on delete, duplicates on reprocess | Own `document_chunks(document_id FK CASCADE, chunk_index, content, embedding, …)` with `UNIQUE(document_id, chunk_index)` | ✅ V8 `document_chunks` (generated `document_id`/`chunk_index`, FK cascade, unique) |
+| `communications` | Subject parsed from text; no recipients/sent_at/external_id/failure reason; `edited` + `edit_count` + status `EDITED` redundant | Structured `subject`/`body`, `recipients`, `approved_by/at`, `sent_at`, `external_id`, `failure_reason`; lifecycle `REQUESTED→GENERATING→DRAFT→APPROVED→SENDING→SENT/FAILED`; `communication_revisions` | ✅ V8 (subject/body, delivery facts, revisions; `approved_by` → Phase 5; REQUESTED/GENERATING → Phase 4) |
+| `activity_logs` | No actor; free-text details; unconstrained action type | `audit_events(actor_id, entity_type, entity_id, action, payload JSONB, occurred_at)`, append-only | ✅ V8 `audit_events` (actor = username until Phase 5) |
+| `outbox_events` | Boolean flag only; no retry info; never cleaned | `published_at`, `attempts`, `last_error`, partial index `WHERE published_at IS NULL`, cleanup job | ✅ V7 + V8 (`published` flag dropped) |
+| `processed_events` | Surrogate id + redundant index | Composite PK `(consumer_name, event_id)`, TTL cleanup | ✅ V8 (composite PK, 30-day purge) |
+| *(new)* `ai_invocations` | No AI cost/latency visibility | Per-call model, tokens, latency, cost | ⏳ Phase 7 |

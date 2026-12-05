@@ -55,10 +55,6 @@ public class OutboxEvent implements Persistable<UUID> {
     @Builder.Default
     private Instant createdAt = Instant.now();
 
-    @Column(name = "published", nullable = false)
-    @Builder.Default
-    private boolean published = false;
-
     @Column(name = "published_at")
     private Instant publishedAt;
 
@@ -101,8 +97,12 @@ public class OutboxEvent implements Persistable<UUID> {
         }
     }
 
+    /** Pending until {@code published_at} is set. */
+    public boolean isPublished() {
+        return publishedAt != null;
+    }
+
     public void markPublished(Instant when) {
-        this.published = true;
         this.publishedAt = when;
         this.lastError = null;
     }

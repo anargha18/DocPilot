@@ -1,9 +1,10 @@
 package com.docpilot.worker.service;
 
 import com.docpilot.common.domain.Communication;
-import com.docpilot.common.domain.CommunicationStatus;
 import com.docpilot.common.domain.CommunicationType;
 import com.docpilot.common.domain.Document;
+import com.docpilot.common.domain.NotFoundException;
+import com.docpilot.common.testsupport.DomainFixtures;
 import com.docpilot.worker.delivery.DeliveryOutcome;
 import com.docpilot.worker.delivery.DeliveryStateService;
 import com.docpilot.worker.delivery.ProtectedCallExecutor;
@@ -61,17 +62,12 @@ class EmailServiceTest {
         executor.shutdownNow();
     }
 
-    private static Communication approvedEmail(UUID id, String content) {
-        Document doc = Document.builder().filename("q3.pdf").build();
-        doc.setId(UUID.randomUUID());
-        Communication comm = Communication.builder()
-                .type(CommunicationType.EMAIL)
-                .status(CommunicationStatus.SENDING)
-                .generatedContent(content)
-                .document(doc)
-                .build();
-        comm.setId(id);
-        return comm;
+    /** A communication claimed for sending (SENDING), as returned by DeliveryStateService.claimForSending. */
+    private static Communication claimedEmail(UUID id, String subject, String body) {
+        Document doc = DomainFixtures.withId(DomainFixtures.readyDocument("q3.pdf"));
+        Communication comm = Communication.draft(doc, CommunicationType.EMAIL, subject, body, null);
+        DomainFixtures.sending(comm);
+        return DomainFixtures.withId(comm, id);
     }
 
     @Test
@@ -100,18 +96,18 @@ class EmailServiceTest {
     void unknownCommunication_Propagates() {
         UUID id = UUID.randomUUID();
         when(deliveryState.claimForSending(id, CommunicationType.EMAIL))
-                .thenThrow(new IllegalArgumentException("Communication not found"));
+                .thenThrow(new NotFoundException("Communication", id));
 
         assertThatThrownBy(() -> emailService.deliver(id, "evt-1", "email-consumer"))
-                .isInstanceOf(IllegalArgumentException.class);
+                .isInstanceOf(NotFoundException.class);
     }
 
     @Test
-    @DisplayName("Successful send: subject parsed from content, SENT recorded with recipient and message id")
+    @DisplayName("Successful send: stored subject and body are sent, SENT recorded with recipient and message id")
     void success_MarksSent() {
         UUID id = UUID.randomUUID();
         when(deliveryState.claimForSending(id, CommunicationType.EMAIL))
-                .thenReturn(Optional.of(approvedEmail(id, "Subject: Q3 Update\n\nRevenue grew 20%.")));
+                .thenReturn(Optional.of(claimedEmail(id, "Q3 Update", "Revenue grew 20%.")));
         when(emailSenderClient.send(RECIPIENT, "Q3 Update", "Revenue grew 20%.")).thenReturn("msg-123");
 
         assertThat(emailService.deliver(id, "evt-1", "email-consumer")).isEqualTo(DeliveryOutcome.SENT);
@@ -124,7 +120,7 @@ class EmailServiceTest {
     void providerFailure_MarksFailed() {
         UUID id = UUID.randomUUID();
         when(deliveryState.claimForSending(id, CommunicationType.EMAIL))
-                .thenReturn(Optional.of(approvedEmail(id, "Subject: Hi\n\nBody")));
+                .thenReturn(Optional.of(claimedEmail(id, "Hi", "Body")));
         when(emailSenderClient.send(anyString(), anyString(), anyString()))
                 .thenThrow(new RuntimeException("SMTP connection refused"));
 
@@ -134,9 +130,13 @@ class EmailServiceTest {
     }
 
     @Test
-    @DisplayName("Content without a Subject line falls back to a filename-based subject")
+    @DisplayName("An email without a subject falls back to a filename-based subject")
     void subjectFallback() {
-        assertThat(EmailService.parseSubject("Just a body", "q3.pdf")).isEqualTo("DocPilot Notification: q3.pdf");
-        assertThat(EmailService.parseBody("Subject: X\nLine 1\nLine 2")).isEqualTo("Line 1\nLine 2");
+        UUID id = UUID.randomUUID();
+        when(deliveryState.claimForSending(id, CommunicationType.EMAIL))
+                .thenReturn(Optional.of(claimedEmail(id, null, "Just a body")));
+        when(emailSenderClient.send(RECIPIENT, "DocPilot Notification: q3.pdf", "Just a body")).thenReturn("msg-7");
+
+        assertThat(emailService.deliver(id, "evt-1", "email-consumer")).isEqualTo(DeliveryOutcome.SENT);
     }
 }

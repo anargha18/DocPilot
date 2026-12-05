@@ -17,7 +17,7 @@ import java.util.UUID;
 import java.util.function.Supplier;
 
 /**
- * Chunks document text, embeds it into the vector store, and runs similarity searches.
+ * Chunks document text, embeds it into the vector store ({@code document_chunks}), and runs similarity searches.
  * No in-process retries here (finding F-09): when called from a Kafka consumer, the consumer's error handler
  * retries the whole record.
  */
@@ -25,6 +25,10 @@ import java.util.function.Supplier;
 @Service
 @RequiredArgsConstructor
 public class DocumentEmbeddingService {
+
+    /** Metadata keys read by the {@code document_chunks} generated columns (migration V8). */
+    public static final String DOCUMENT_ID = "documentId";
+    public static final String CHUNK_INDEX = "chunkIndex";
 
     private final VectorStore vectorStore;
     private final ObjectProvider<DocPilotTracer> tracerProvider;
@@ -40,16 +44,19 @@ public class DocumentEmbeddingService {
         }
 
         Map<String, Object> metadata = new HashMap<>();
-        metadata.put("documentId", documentId.toString());
+        metadata.put(DOCUMENT_ID, documentId.toString());
         if (filename != null) {
             metadata.put("filename", filename);
         }
 
         List<Document> chunks = tokenTextSplitter.apply(List.of(new Document(text, metadata)));
-        for (Document chunk : chunks) {
-            chunk.getMetadata().put("documentId", documentId.toString());
+        for (int i = 0; i < chunks.size(); i++) {
+            Map<String, Object> chunkMetadata = chunks.get(i).getMetadata();
+            chunkMetadata.put(DOCUMENT_ID, documentId.toString());
+            // document_chunks derives (document_id, chunk_index) from these keys: FK + UNIQUE per document
+            chunkMetadata.put(CHUNK_INDEX, i);
             if (filename != null) {
-                chunk.getMetadata().put("filename", filename);
+                chunkMetadata.put("filename", filename);
             }
         }
 
@@ -89,7 +96,7 @@ public class DocumentEmbeddingService {
     }
 
     private static String documentFilter(UUID documentId) {
-        return "documentId == '" + documentId + "'";
+        return DOCUMENT_ID + " == '" + documentId + "'";
     }
 
     private <T> T traced(String operation, Supplier<T> call) {

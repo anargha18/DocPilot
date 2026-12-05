@@ -1,7 +1,10 @@
 package com.docpilot.worker.consumer;
 
-import com.docpilot.common.domain.ActionType;
-import com.docpilot.common.domain.ActivityLog;
+import com.docpilot.common.testsupport.DomainFixtures;
+import com.docpilot.common.testsupport.PostgresTestDatabase;
+import org.springframework.context.annotation.Import;
+import com.docpilot.common.domain.AuditAction;
+import com.docpilot.common.domain.AuditEvent;
 import com.docpilot.common.domain.Communication;
 import com.docpilot.common.domain.CommunicationStatus;
 import com.docpilot.common.domain.CommunicationType;
@@ -10,7 +13,7 @@ import com.docpilot.common.domain.DocumentStatus;
 import com.docpilot.common.domain.OutboxEvent;
 import com.docpilot.common.event.ContentApprovedEvent;
 import com.docpilot.common.event.KafkaTopics;
-import com.docpilot.common.repository.ActivityLogRepository;
+import com.docpilot.common.repository.AuditEventRepository;
 import com.docpilot.common.repository.CommunicationRepository;
 import com.docpilot.common.repository.DocumentRepository;
 import com.docpilot.common.repository.OutboxEventRepository;
@@ -74,6 +77,7 @@ import static org.mockito.Mockito.verify;
         "resilience4j.timelimiter.instances.socialDelivery.timeout-duration=2s"
 })
 @ActiveProfiles("test")
+@Import(PostgresTestDatabase.class)
 @DirtiesContext
 @EmbeddedKafka(
         partitions = 1,
@@ -118,7 +122,7 @@ class DeliveryChannelIntegrationTest {
     private CommunicationRepository communicationRepository;
 
     @Autowired
-    private ActivityLogRepository activityLogRepository;
+    private AuditEventRepository auditEventRepository;
 
     @Autowired
     private OutboxEventRepository outboxEventRepository;
@@ -167,23 +171,12 @@ class DeliveryChannelIntegrationTest {
     }
 
     private Document createDocument(String filename) {
-        Document doc = Document.builder()
-                .filename(filename)
-                .contentType("application/pdf")
-                .storageKey("documents/" + UUID.randomUUID() + "/" + filename)
-                .fileSize(1024L)
-                .status(DocumentStatus.APPROVED)
-                .build();
+        Document doc = DomainFixtures.ready(Document.uploaded(filename, "documents/" + UUID.randomUUID() + "/" + filename, "application/pdf", 1024L, null, null, null));
         return documentRepository.save(doc);
     }
 
     private Communication createApprovedCommunication(Document doc, CommunicationType type, String content) {
-        Communication comm = Communication.builder()
-                .document(doc)
-                .type(type)
-                .generatedContent(content)
-                .status(CommunicationStatus.APPROVED)
-                .build();
+        Communication comm = DomainFixtures.approved(DomainFixtures.draftFromText(doc, type, content));
         return communicationRepository.save(comm);
     }
 
@@ -228,9 +221,9 @@ class DeliveryChannelIntegrationTest {
         assertThat(GreenMailUtil.getBody(msg)).contains("Dear Board of Directors");
         assertThat(msg.getAllRecipients()[0].toString()).isEqualTo("recipient@example.com");
 
-        // Verify ActivityLog
-        List<ActivityLog> logs = activityLogRepository.findByDocumentIdOrderByTimestampAsc(doc.getId());
-        assertThat(logs).anyMatch(l -> ActionType.EMAIL_SENT.name().equals(l.getActionType()));
+        // Verify audit trail
+        List<AuditEvent> logs = auditEventRepository.findByDocumentIdOrderByIdAsc(doc.getId());
+        assertThat(logs).anyMatch(l -> l.getAction() == AuditAction.COMMUNICATION_SENT);
 
         // Verify OutboxEvent
         List<OutboxEvent> outboxEvents = outboxEventRepository.findAll();
@@ -269,9 +262,9 @@ class DeliveryChannelIntegrationTest {
         // Verify X API client called
         verify(xApiClient, atLeastOnce()).postTweet(anyString());
 
-        // Verify ActivityLog
-        List<ActivityLog> logs = activityLogRepository.findByDocumentIdOrderByTimestampAsc(doc.getId());
-        assertThat(logs).anyMatch(l -> ActionType.SOCIAL_SENT.name().equals(l.getActionType()));
+        // Verify audit trail
+        List<AuditEvent> logs = auditEventRepository.findByDocumentIdOrderByIdAsc(doc.getId());
+        assertThat(logs).anyMatch(l -> l.getAction() == AuditAction.COMMUNICATION_SENT);
 
         // Verify OutboxEvent
         List<OutboxEvent> outboxEvents = outboxEventRepository.findAll();
@@ -322,9 +315,9 @@ class DeliveryChannelIntegrationTest {
         assertThat(failedComm4.getStatus()).isEqualTo(CommunicationStatus.FAILED);
 
         // Check activity log records circuit breaker CallNotPermitted failure
-        List<ActivityLog> logs = activityLogRepository.findByDocumentIdOrderByTimestampAsc(doc.getId());
-        assertThat(logs).anyMatch(l -> ActionType.FAILED.name().equals(l.getActionType()) &&
-                (l.getDetails().contains("CallNotPermittedException") || l.getDetails().contains("CircuitBreaker")));
+        List<AuditEvent> logs = auditEventRepository.findByDocumentIdOrderByIdAsc(doc.getId());
+        assertThat(logs).anyMatch(l -> l.getAction() == AuditAction.COMMUNICATION_DELIVERY_FAILED &&
+                (l.getPayload().contains("CallNotPermittedException") || l.getPayload().contains("CircuitBreaker")));
 
         // Verify outbox has communication.failed event
         List<OutboxEvent> outboxEvents = outboxEventRepository.findAll();
@@ -378,9 +371,9 @@ class DeliveryChannelIntegrationTest {
         // 5. Confirm Social circuit breaker is still completely CLOSED
         assertThat(socialCircuitBreaker.getState()).isEqualTo(CircuitBreaker.State.CLOSED);
 
-        // 6. Confirm ActivityLog has SOCIAL_SENT
-        List<ActivityLog> socialLogs = activityLogRepository.findByDocumentIdOrderByTimestampAsc(socialDoc.getId());
-        assertThat(socialLogs).anyMatch(l -> ActionType.SOCIAL_SENT.name().equals(l.getActionType()));
+        // 6. Confirm the audit trail has COMMUNICATION_SENT
+        List<AuditEvent> socialLogs = auditEventRepository.findByDocumentIdOrderByIdAsc(socialDoc.getId());
+        assertThat(socialLogs).anyMatch(l -> l.getAction() == AuditAction.COMMUNICATION_SENT);
     }
 
     @Test
@@ -401,9 +394,9 @@ class DeliveryChannelIntegrationTest {
         Communication updated = communicationRepository.findById(comm.getId()).orElseThrow();
         assertThat(updated.getStatus()).isEqualTo(CommunicationStatus.FAILED);
 
-        List<ActivityLog> logs = activityLogRepository.findByDocumentIdOrderByTimestampAsc(doc.getId());
-        assertThat(logs).anyMatch(l -> ActionType.FAILED.name().equals(l.getActionType()) &&
-                (l.getDetails().contains("TimeoutException") || l.getDetails().contains("timeout")));
+        List<AuditEvent> logs = auditEventRepository.findByDocumentIdOrderByIdAsc(doc.getId());
+        assertThat(logs).anyMatch(l -> l.getAction() == AuditAction.COMMUNICATION_DELIVERY_FAILED &&
+                (l.getPayload().contains("TimeoutException") || l.getPayload().contains("timeout")));
     }
 
     @Test

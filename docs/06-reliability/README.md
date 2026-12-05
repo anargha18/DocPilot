@@ -34,7 +34,7 @@ sequenceDiagram
 
 ## 2. Idempotent consumers
 
-`IdempotentConsumerService.claim(eventId, consumer)` inserts into `processed_events` **inside the consumer's business transaction**. The unique key `(event_id, consumer_name)` makes a second claim fail with `DuplicateEventException`, and the whole transaction rolls back. If the business work fails, the claim rolls back with it, so a retry starts clean (F-07).
+`IdempotentConsumerService.claim(eventId, consumer)` inserts into `processed_events` **inside the consumer's business transaction** with `INSERT ... ON CONFLICT DO NOTHING` (primary key `(consumer_name, event_id)`, Phase 3). If nothing was inserted the event is a duplicate: `claim` throws `DuplicateEventException` and the whole transaction rolls back (`tryClaim` returns `false` instead). A concurrent duplicate waits for the first transaction and then inserts nothing, so it never hits a constraint violation. If the business work fails, the claim rolls back with it, so a retry starts clean (F-07).
 
 `isAlreadyProcessed` is only an early exit to avoid repeating expensive work (LLM calls); correctness never depends on it.
 
@@ -42,11 +42,13 @@ sequenceDiagram
 
 | Step | Transaction |
 |---|---|
-| 1. Mark document `ANALYZING` | short transaction |
+| 1. Move document to `PROCESSING`; skip if it is already `READY` (a late duplicate must not pull it back) | short transaction |
 | 2. Download, extract text, **replace** vector chunks (delete then insert, idempotent per document), call the LLM | none |
-| 3. Claim event, save analysis, mark `ANALYZED`, audit entry, `document.analyzed` outbox event | one transaction |
+| 3. Claim event, save analysis, mark `READY`, audit event, `document.analyzed` outbox event | one transaction |
 
-A duplicate delivery that reaches step 3 after another one committed fails the claim and changes nothing.
+A duplicate delivery that reaches step 3 after another one committed fails the claim and changes nothing. Chunks are additionally protected by the database: `document_chunks` has `UNIQUE (document_id, chunk_index)` and a foreign key to `documents` (Phase 3).
+
+Processed-event markers are purged after `docpilot.idempotency.retention` (default 30 days, longer than Kafka's default 7-day retention).
 
 ## 3. Delivery state machine (external side effects)
 

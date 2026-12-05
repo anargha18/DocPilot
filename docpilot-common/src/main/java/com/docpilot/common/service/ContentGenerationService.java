@@ -1,20 +1,20 @@
 package com.docpilot.common.service;
 
 import com.docpilot.common.ai.AiGenerationException;
-import com.docpilot.common.domain.ActionType;
-import com.docpilot.common.domain.ActivityLog;
+import com.docpilot.common.audit.AuditTrail;
+import com.docpilot.common.domain.AuditAction;
+import com.docpilot.common.domain.AuditEntityType;
 import com.docpilot.common.domain.Communication;
-import com.docpilot.common.domain.CommunicationStatus;
 import com.docpilot.common.domain.CommunicationType;
 import com.docpilot.common.domain.Document;
 import com.docpilot.common.domain.DocumentAnalysis;
-import com.docpilot.common.domain.DocumentStatus;
+import com.docpilot.common.domain.EmailContent;
+import com.docpilot.common.domain.NotFoundException;
 import com.docpilot.common.event.ContentGeneratedEvent;
 import com.docpilot.common.event.KafkaTopics;
 import com.docpilot.common.observability.CorrelationContext;
 import com.docpilot.common.observability.DocPilotTracer;
 import com.docpilot.common.outbox.OutboxWriter;
-import com.docpilot.common.repository.ActivityLogRepository;
 import com.docpilot.common.repository.CommunicationRepository;
 import com.docpilot.common.repository.DocumentAnalysisRepository;
 import com.docpilot.common.repository.DocumentRepository;
@@ -28,11 +28,9 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Instant;
-import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -40,24 +38,23 @@ import java.util.UUID;
  *
  * <p>Transaction design (findings F-01, F-10):
  * <ol>
- *   <li>Read and validate the document and its analysis (no status change if invalid).</li>
+ *   <li>Read and validate: the document must be READY and analyzed (no writes if invalid).</li>
  *   <li>Retrieve RAG chunks and call the LLM <b>outside</b> any database transaction.</li>
- *   <li>Persist the draft, document status, activity log and outbox event in <b>one</b> explicit transaction.</li>
+ *   <li>Persist the draft (with revision 1), audit event and outbox event in <b>one</b> explicit transaction.</li>
  * </ol>
- * An AI failure records a FAILED activity entry but leaves the document usable, so the user can try again.
+ * Generation never changes the document: documents and communications have separate lifecycles (F-10, F-15).
+ * An AI failure records a {@code COMMUNICATION_GENERATION_FAILED} audit event, so the user can simply try again.
  */
 @Slf4j
 @Service
 public class ContentGenerationService {
 
-    /** Document states from which a draft may not be generated (analysis not finished yet). */
-    private static final Set<DocumentStatus> NOT_READY = EnumSet.of(DocumentStatus.UPLOADED, DocumentStatus.ANALYZING);
-    private static final int SOCIAL_MAX_CHARS = 280;
+    private static final int SOCIAL_MAX_CHARS = Communication.SOCIAL_MAX_CHARS;
 
     private final DocumentRepository documentRepository;
     private final DocumentAnalysisRepository documentAnalysisRepository;
     private final CommunicationRepository communicationRepository;
-    private final ActivityLogRepository activityLogRepository;
+    private final AuditTrail auditTrail;
     private final OutboxWriter outboxWriter;
     private final DocumentEmbeddingService documentEmbeddingService;
     private final ChatClient chatClient;
@@ -68,7 +65,7 @@ public class ContentGenerationService {
     public ContentGenerationService(DocumentRepository documentRepository,
                                     DocumentAnalysisRepository documentAnalysisRepository,
                                     CommunicationRepository communicationRepository,
-                                    ActivityLogRepository activityLogRepository,
+                                    AuditTrail auditTrail,
                                     OutboxWriter outboxWriter,
                                     DocumentEmbeddingService documentEmbeddingService,
                                     ChatClient chatClient,
@@ -78,7 +75,7 @@ public class ContentGenerationService {
         this.documentRepository = documentRepository;
         this.documentAnalysisRepository = documentAnalysisRepository;
         this.communicationRepository = communicationRepository;
-        this.activityLogRepository = activityLogRepository;
+        this.auditTrail = auditTrail;
         this.outboxWriter = outboxWriter;
         this.documentEmbeddingService = documentEmbeddingService;
         this.chatClient = chatClient;
@@ -149,11 +146,8 @@ public class ContentGenerationService {
 
         // 1. Read + validate (no writes on invalid input)
         Document document = documentRepository.findById(documentId)
-                .orElseThrow(() -> new IllegalArgumentException("Document not found: " + documentId));
-        if (NOT_READY.contains(document.getStatus())) {
-            throw new IllegalStateException("Document [" + documentId + "] is still " + document.getStatus()
-                    + "; communications can be generated once analysis has finished");
-        }
+                .orElseThrow(() -> new NotFoundException("Document", documentId));
+        document.requireReady();
         DocumentAnalysis analysis = documentAnalysisRepository.findByDocumentId(documentId)
                 .orElseThrow(() -> new IllegalStateException("Document [" + documentId + "] has no analysis"));
 
@@ -181,13 +175,19 @@ public class ContentGenerationService {
                 recordGenerationFailure(documentId, type, e);
                 throw new AiGenerationException("AI content generation failed for document " + documentId, e);
             }
-            if (type == CommunicationType.SOCIAL && generatedContent.length() > SOCIAL_MAX_CHARS) {
-                generatedContent = generatedContent.substring(0, SOCIAL_MAX_CHARS - 3) + "...";
+            String subject = null;
+            String body = generatedContent;
+            if (type == CommunicationType.EMAIL) {
+                EmailContent email = EmailContent.parse(generatedContent);
+                subject = email.subject();
+                body = email.body();
+            } else if (body.length() > SOCIAL_MAX_CHARS) {
+                body = body.substring(0, SOCIAL_MAX_CHARS - 3) + "...";
             }
 
             // 3. Persist everything atomically
             String traceParent = stageScope != null ? stageScope.getTraceParent() : document.getTraceParent();
-            return persistDraft(documentId, type, targetPlatform, generatedContent, correlationId, traceParent);
+            return persistDraft(documentId, type, targetPlatform, subject, body, correlationId, traceParent);
         } finally {
             if (stageScope != null) {
                 stageScope.close();
@@ -196,42 +196,22 @@ public class ContentGenerationService {
     }
 
     private Communication persistDraft(UUID documentId, CommunicationType type, String targetPlatform,
-                                       String generatedContent, String correlationId, String traceParent) {
+                                       String subject, String body, String correlationId, String traceParent) {
         return transactionTemplate.execute(status -> {
             Document document = documentRepository.findById(documentId)
-                    .orElseThrow(() -> new IllegalArgumentException("Document not found: " + documentId));
+                    .orElseThrow(() -> new NotFoundException("Document", documentId));
 
-            ActionType selectionAction = type == CommunicationType.EMAIL ? ActionType.EMAIL_SELECTED : ActionType.SOCIAL_SELECTED;
-            activityLogRepository.save(ActivityLog.builder()
-                    .documentId(documentId)
-                    .actionType(selectionAction)
-                    .details("User selected communication channel: " + type + (targetPlatform != null ? " (" + targetPlatform + ")" : ""))
-                    .timestamp(Instant.now())
-                    .build());
-
-            Communication communication = communicationRepository.save(Communication.builder()
-                    .document(document)
-                    .type(type)
-                    .generatedContent(generatedContent)
-                    .status(CommunicationStatus.DRAFT)
-                    .correlationId(correlationId)
-                    .build());
-
-            // Only move the document forward; never pull an APPROVED/SENT document back (F-10)
-            if (document.getStatus() == DocumentStatus.ANALYZED || document.getStatus() == DocumentStatus.FAILED
-                    || document.getStatus() == DocumentStatus.GENERATING) {
-                document.setStatus(DocumentStatus.PENDING_APPROVAL);
-                documentRepository.save(document);
-            }
-
-            activityLogRepository.save(ActivityLog.builder()
-                    .documentId(documentId)
-                    .actionType(ActionType.CONTENT_GENERATED)
-                    .details("Generated " + type + " communication (id: " + communication.getId() + ")")
-                    .timestamp(Instant.now())
-                    .build());
-
+            Communication communication = communicationRepository.save(
+                    Communication.draft(document, type, subject, body, correlationId));
             UUID communicationId = communication.getId();
+
+            Map<String, Object> details = new HashMap<>();
+            details.put("type", type);
+            details.put("targetPlatform", targetPlatform);
+            details.put("bodyLength", body.length());
+            auditTrail.communication(communication, AuditAction.COMMUNICATION_GENERATED,
+                    "Generated " + type + " draft", details);
+
             outboxWriter.append("COMMUNICATION", communicationId.toString(), KafkaTopics.CONTENT_GENERATED,
                     eventId -> ContentGeneratedEvent.builder()
                             .eventId(eventId)
@@ -239,8 +219,9 @@ public class ContentGenerationService {
                             .communicationId(communicationId)
                             .correlationId(correlationId)
                             .type(type)
-                            .generatedContent(generatedContent)
-                            .status(CommunicationStatus.DRAFT)
+                            .subject(subject)
+                            .generatedContent(communication.getBody())
+                            .status(communication.getStatus())
                             .generatedAt(Instant.now())
                             .build(),
                     correlationId, traceParent);
@@ -250,18 +231,16 @@ public class ContentGenerationService {
         });
     }
 
-    /** Records a failed generation attempt without changing the document's status. */
+    /** Records a failed generation attempt; the document is not touched. */
     private void recordGenerationFailure(UUID documentId, CommunicationType type, Exception error) {
         log.error("Content generation failed for document [{}] (type: {}): {}", documentId, type, error.getMessage(), error);
         try {
-            transactionTemplate.executeWithoutResult(status -> activityLogRepository.save(ActivityLog.builder()
-                    .documentId(documentId)
-                    .actionType(ActionType.FAILED)
-                    .details("Content generation failed for " + type + ": " + error.getClass().getSimpleName())
-                    .timestamp(Instant.now())
-                    .build()));
-        } catch (RuntimeException logError) {
-            log.error("Could not record generation failure for document [{}]: {}", documentId, logError.getMessage());
+            transactionTemplate.executeWithoutResult(status -> auditTrail.record(documentId, AuditEntityType.DOCUMENT,
+                    documentId, AuditAction.COMMUNICATION_GENERATION_FAILED,
+                    "Content generation failed for " + type,
+                    Map.of("type", type, "error", error.getClass().getSimpleName()), null));
+        } catch (RuntimeException auditError) {
+            log.error("Could not record generation failure for document [{}]: {}", documentId, auditError.getMessage());
         }
     }
 

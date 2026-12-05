@@ -1,9 +1,9 @@
 package com.docpilot.worker.service;
 
 import com.docpilot.common.domain.Communication;
-import com.docpilot.common.domain.CommunicationStatus;
 import com.docpilot.common.domain.CommunicationType;
 import com.docpilot.common.domain.Document;
+import com.docpilot.common.testsupport.DomainFixtures;
 import com.docpilot.worker.delivery.DeliveryOutcome;
 import com.docpilot.worker.delivery.DeliveryStateService;
 import com.docpilot.worker.delivery.ProtectedCallExecutor;
@@ -58,16 +58,10 @@ class SocialMediaServiceTest {
     }
 
     private static Communication claimed(UUID id, String content) {
-        Document doc = Document.builder().filename("launch.txt").build();
-        doc.setId(UUID.randomUUID());
-        Communication comm = Communication.builder()
-                .type(CommunicationType.SOCIAL)
-                .status(CommunicationStatus.SENDING)
-                .generatedContent(content)
-                .document(doc)
-                .build();
-        comm.setId(id);
-        return comm;
+        Document doc = DomainFixtures.withId(DomainFixtures.readyDocument("launch.txt"));
+        Communication comm = Communication.draft(doc, CommunicationType.SOCIAL, null, content, null);
+        DomainFixtures.sending(comm);
+        return DomainFixtures.withId(comm, id);
     }
 
     @Test

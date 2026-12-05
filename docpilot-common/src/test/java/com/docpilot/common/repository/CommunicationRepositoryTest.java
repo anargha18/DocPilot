@@ -2,15 +2,19 @@ package com.docpilot.common.repository;
 
 import com.docpilot.common.AbstractPostgresRepositoryTest;
 import com.docpilot.common.domain.Communication;
+import com.docpilot.common.domain.CommunicationRevision;
 import com.docpilot.common.domain.CommunicationStatus;
 import com.docpilot.common.domain.CommunicationType;
 import com.docpilot.common.domain.Document;
-import com.docpilot.common.domain.DocumentStatus;
+import com.docpilot.common.domain.RevisionSource;
+import com.docpilot.common.testsupport.DomainFixtures;
+import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Instant;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -24,59 +28,50 @@ class CommunicationRepositoryTest extends AbstractPostgresRepositoryTest {
     @Autowired
     private CommunicationRepository communicationRepository;
 
+    @Autowired
+    private CommunicationRevisionRepository revisionRepository;
+
+    @Autowired
+    private EntityManager entityManager;
+
     @Test
-    @DisplayName("Should persist communications and support content review workflow")
+    @DisplayName("Should persist communications with revisions through the review and delivery workflow")
     void shouldPersistAndSupportWorkflow() {
-        Document doc = documentRepository.save(Document.builder()
-                .filename("product-launch.pdf")
-                .contentType("application/pdf")
-                .fileSize(524288L)
-                .storageKey("storage/launch.pdf")
-                .status(DocumentStatus.PENDING_APPROVAL)
-                .build());
+        Document doc = documentRepository.save(DomainFixtures.readyDocument("product-launch.pdf"));
 
-        // Create EMAIL communication
-        Communication emailComm = communicationRepository.save(Communication.builder()
-                .document(doc)
-                .type(CommunicationType.EMAIL)
-                .generatedContent("Subject: Launch Announcement\n\nWe are excited to unveil...")
-                .status(CommunicationStatus.DRAFT)
-                .build());
+        Communication emailComm = communicationRepository.save(Communication.draft(doc, CommunicationType.EMAIL,
+                "Launch Announcement", "We are excited to unveil...", "corr-1"));
+        Communication socialComm = communicationRepository.save(Communication.draft(doc, CommunicationType.SOCIAL,
+                null, "Big news! DocPilot is officially live 🚀 #AI #Productivity", "corr-1"));
 
-        // Create SOCIAL communication
-        Communication socialComm = communicationRepository.save(Communication.builder()
-                .document(doc)
-                .type(CommunicationType.SOCIAL)
-                .generatedContent("Big news! DocPilot is officially live 🚀 #AI #Productivity")
-                .status(CommunicationStatus.DRAFT)
-                .build());
+        assertThat(communicationRepository.findByDocument_IdOrderByCreatedAtAsc(doc.getId())).hasSize(2);
+        List<Communication> emailOnly = communicationRepository.findByDocument_IdAndType(doc.getId(), CommunicationType.EMAIL);
+        assertThat(emailOnly).extracting(Communication::getId).containsExactly(emailComm.getId());
 
-        // Verify findByDocumentId
-        List<Communication> allComms = communicationRepository.findByDocumentId(doc.getId());
-        assertThat(allComms).hasSize(2);
+        // Review and delivery workflow: DRAFT (edited once) -> APPROVED -> SENDING -> SENT
+        emailComm.edit("Exclusive Launch Announcement", "We are thrilled to unveil...");
+        emailComm.approve(Instant.now());
+        emailComm.startSending();
+        emailComm.markSent("team@docpilot.com", "msg-42", Instant.now());
+        communicationRepository.saveAndFlush(emailComm);
+        entityManager.clear();
 
-        // Verify findByDocumentIdAndType
-        List<Communication> emailOnly = communicationRepository.findByDocumentIdAndType(doc.getId(), CommunicationType.EMAIL);
-        assertThat(emailOnly).hasSize(1);
-        assertThat(emailOnly.get(0).getId()).isEqualTo(emailComm.getId());
+        Communication reloaded = communicationRepository.findByIdWithDocument(emailComm.getId()).orElseThrow();
+        assertThat(reloaded.getStatus()).isEqualTo(CommunicationStatus.SENT);
+        assertThat(reloaded.getSubject()).isEqualTo("Exclusive Launch Announcement");
+        assertThat(reloaded.getEditCount()).isEqualTo(1);
+        assertThat(reloaded.getDeliveryAttempts()).isEqualTo(1);
+        assertThat(reloaded.getExternalId()).isEqualTo("msg-42");
+        assertThat(reloaded.getApprovedAt()).isNotNull();
+        assertThat(reloaded.getSentAt()).isNotNull();
 
-        // Review and Edit workflow: DRAFT -> EDITED -> APPROVED -> SENT
-        emailComm.setEditedContent("Subject: Exclusive Launch Announcement\n\nWe are thrilled to unveil...");
-        emailComm.setStatus(CommunicationStatus.EDITED);
-        emailComm = communicationRepository.save(emailComm);
-        assertThat(emailComm.getStatus()).isEqualTo(CommunicationStatus.EDITED);
-        assertThat(emailComm.getEditedContent()).contains("Exclusive Launch Announcement");
+        List<CommunicationRevision> revisions = revisionRepository.findByCommunicationIdOrderByRevisionNumberAsc(emailComm.getId());
+        assertThat(revisions).extracting(CommunicationRevision::getSource)
+                .containsExactly(RevisionSource.GENERATED, RevisionSource.USER_EDIT);
+        assertThat(revisions.get(0).getSubject()).isEqualTo("Launch Announcement");
+        assertThat(revisions.get(1).getBody()).isEqualTo("We are thrilled to unveil...");
 
-        emailComm.setStatus(CommunicationStatus.APPROVED);
-        emailComm = communicationRepository.save(emailComm);
-        assertThat(emailComm.getStatus()).isEqualTo(CommunicationStatus.APPROVED);
-
-        emailComm.setStatus(CommunicationStatus.SENT);
-        emailComm = communicationRepository.save(emailComm);
-        assertThat(emailComm.getStatus()).isEqualTo(CommunicationStatus.SENT);
-
-        List<Communication> sentComms = communicationRepository.findByStatus(CommunicationStatus.SENT);
-        assertThat(sentComms).extracting(Communication::getId).contains(emailComm.getId());
+        assertThat(communicationRepository.findByStatus(CommunicationStatus.SENT)).extracting(Communication::getId)
+                .contains(emailComm.getId()).doesNotContain(socialComm.getId());
     }
 }
-

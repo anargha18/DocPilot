@@ -19,7 +19,7 @@ import java.util.UUID;
 @Repository
 public interface OutboxEventRepository extends JpaRepository<OutboxEvent, UUID> {
 
-    List<OutboxEvent> findByPublishedFalseOrderByCreatedAtAsc();
+    List<OutboxEvent> findByPublishedAtIsNullOrderByCreatedAtAsc();
 
     List<OutboxEvent> findByAggregateTypeAndAggregateId(String aggregateType, String aggregateId);
 
@@ -29,10 +29,10 @@ public interface OutboxEventRepository extends JpaRepository<OutboxEvent, UUID> 
      */
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @QueryHints(@QueryHint(name = "jakarta.persistence.lock.timeout", value = "-2"))
-    @Query("select e from OutboxEvent e where e.published = false order by e.createdAt asc")
+    @Query("select e from OutboxEvent e where e.publishedAt is null order by e.createdAt asc")
     List<OutboxEvent> lockPendingBatch(Limit limit);
 
     @Modifying
-    @Query("delete from OutboxEvent e where e.published = true and e.publishedAt < :cutoff")
+    @Query("delete from OutboxEvent e where e.publishedAt < :cutoff")
     int deletePublishedBefore(@Param("cutoff") Instant cutoff);
 }

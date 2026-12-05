@@ -1,5 +1,6 @@
 package com.docpilot.worker.consumer;
 
+import com.docpilot.common.testsupport.PostgresTestDatabase;
 import com.docpilot.common.domain.Document;
 import com.docpilot.common.domain.DocumentAnalysis;
 import com.docpilot.common.domain.DocumentStatus;
@@ -61,7 +62,7 @@ import static org.awaitility.Awaitility.await;
                 KafkaTopics.DOCUMENT_UPLOADED + KafkaTopics.DLQ_SUFFIX
         }
 )
-@Import(S3TestContainer.class)
+@Import({PostgresTestDatabase.class, S3TestContainer.class})
 class DlqInspectionAndReplayIntegrationTest {
 
     @Autowired
@@ -92,14 +93,7 @@ class DlqInspectionAndReplayIntegrationTest {
         String content = "Testing failure path routing and Dead Letter Queue inspection/replay.";
         String storageKey = storageService.upload(filename, content.getBytes(StandardCharsets.UTF_8), "text/plain");
 
-        Document doc = Document.builder()
-                .filename(filename)
-                .contentType("text/plain")
-                .fileSize((long) content.length())
-                .storageKey(storageKey)
-                .uploadTimestamp(Instant.now())
-                .status(DocumentStatus.UPLOADED)
-                .build();
+        Document doc = Document.uploaded(filename, storageKey, "text/plain", (long) content.length(), null, null, null);
         doc = documentRepository.save(doc);
         UUID docId = doc.getId();
 
@@ -118,7 +112,7 @@ class DlqInspectionAndReplayIntegrationTest {
                 .storageKey(storageKey)
                 .contentType("text/plain")
                 .fileSize(doc.getFileSize())
-                .uploadTimestamp(doc.getUploadTimestamp())
+                .uploadTimestamp(doc.getCreatedAt())
                 .eventId(eventId)
                 .build();
 
@@ -160,7 +154,7 @@ class DlqInspectionAndReplayIntegrationTest {
         // 5. Verify consumer successfully processes the replayed event from DLQ
         await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> {
             Document refreshedDoc = documentRepository.findById(docId).orElseThrow();
-            assertThat(refreshedDoc.getStatus()).isEqualTo(DocumentStatus.ANALYZED);
+            assertThat(refreshedDoc.getStatus()).isEqualTo(DocumentStatus.READY);
             assertThat(documentAnalysisRepository.findByDocumentId(docId)).isPresent();
         });
     }

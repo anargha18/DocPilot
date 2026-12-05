@@ -1,5 +1,7 @@
 package com.docpilot.worker.consumer;
 
+import com.docpilot.common.testsupport.PostgresTestDatabase;
+import org.springframework.context.annotation.Import;
 import com.docpilot.common.domain.OutboxEvent;
 import com.docpilot.common.event.DocumentUploadedEvent;
 import com.docpilot.common.event.KafkaTopics;
@@ -41,6 +43,7 @@ import static org.awaitility.Awaitility.await;
         "docpilot.kafka.retry.max-interval-ms=300"
 })
 @ActiveProfiles("test")
+@Import(PostgresTestDatabase.class)
 @DirtiesContext
 @EmbeddedKafka(
         partitions = 1,
@@ -190,7 +193,6 @@ class EventDrivenBackboneIntegrationTest {
                 .aggregateId(docId.toString())
                 .eventType(KafkaTopics.DOCUMENT_UPLOADED)
                 .payload(payload)
-                .published(false)
                 .build();
         OutboxEvent savedOutboxEvent = outboxEventRepository.save(outboxEvent);
 

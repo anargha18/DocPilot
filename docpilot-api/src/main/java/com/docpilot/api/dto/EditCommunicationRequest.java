@@ -8,6 +8,10 @@ import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
 
+/**
+ * The user's edit. {@code body} is required; {@code subject} is optional and only used for email (if omitted, a
+ * leading {@code Subject:} line in the body is used, otherwise the current subject is kept).
+ */
 @Getter
 @Setter
 @Builder
@@ -16,13 +20,8 @@ import lombok.Setter;
 @JsonIgnoreProperties(ignoreUnknown = true)
 public class EditCommunicationRequest {
 
-    @JsonAlias({"content", "edited_content", "text"})
-    private String editedContent;
+    private String subject;
 
-    public String getEffectiveContent() {
-        if (editedContent != null && !editedContent.isBlank()) {
-            return editedContent.trim();
-        }
-        return null;
-    }
+    @JsonAlias({"content", "editedContent", "edited_content", "text"})
+    private String body;
 }

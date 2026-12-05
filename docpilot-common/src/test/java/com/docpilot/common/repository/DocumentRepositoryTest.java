@@ -8,7 +8,6 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 
@@ -21,25 +20,16 @@ class DocumentRepositoryTest extends AbstractPostgresRepositoryTest {
     private DocumentRepository documentRepository;
 
     @Test
-    @DisplayName("Should persist and retrieve a document with timestamps and default status")
+    @DisplayName("Should persist and retrieve an uploaded document with timestamps")
     void shouldPersistAndRetrieveDocument() {
-        Document document = Document.builder()
-                .filename("annual-report-2025.pdf")
-                .contentType("application/pdf")
-                .fileSize(2048576L)
-                .storageKey("documents/2025/annual-report.pdf")
-                .build();
-
-        Document saved = documentRepository.save(document);
+        Document saved = documentRepository.save(Document.uploaded("annual-report-2025.pdf",
+                "documents/2025/annual-report.pdf", "application/pdf", 2048576L, "a".repeat(64), "corr-1", null));
 
         assertThat(saved.getId()).isNotNull();
         assertThat(saved.getStatus()).isEqualTo(DocumentStatus.UPLOADED);
-        assertThat(saved.getFilename()).isEqualTo("annual-report-2025.pdf");
-        assertThat(saved.getFilename()).isEqualTo("annual-report-2025.pdf");
         assertThat(saved.getContentType()).isEqualTo("application/pdf");
         assertThat(saved.getFileSize()).isEqualTo(2048576L);
-        assertThat(saved.getStorageKey()).isEqualTo("documents/2025/annual-report.pdf");
-        assertThat(saved.getUploadTimestamp()).isNotNull();
+        assertThat(saved.getChecksumSha256()).hasSize(64);
         assertThat(saved.getCreatedAt()).isNotNull();
         assertThat(saved.getUpdatedAt()).isNotNull();
 
@@ -49,63 +39,35 @@ class DocumentRepositoryTest extends AbstractPostgresRepositoryTest {
     }
 
     @Test
-    @DisplayName("Should query documents by status and update through lifecycle states")
-    void shouldQueryByStatusAndTransitionStates() {
-        Document document = documentRepository.save(Document.builder()
-                .filename("quarterly-update.docx")
-                .contentType("application/vnd.openxmlformats-officedocument.wordprocessingml.document")
-                .fileSize(102400L)
-                .storageKey("documents/q3-update.docx")
-                .build());
+    @DisplayName("Should persist every lifecycle state: UPLOADED -> PROCESSING -> FAILED -> PROCESSING -> READY")
+    void shouldPersistLifecycleStates() {
+        Document document = documentRepository.save(Document.uploaded("q3-update.docx", "documents/q3-update.docx",
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document", 102400L, null, null, null));
+        assertThat(documentRepository.findByStatus(DocumentStatus.UPLOADED)).extracting(Document::getId).contains(document.getId());
 
-        List<Document> uploadedDocs = documentRepository.findByStatus(DocumentStatus.UPLOADED);
-        assertThat(uploadedDocs).extracting(Document::getId).contains(document.getId());
+        document.startProcessing();
+        document = documentRepository.saveAndFlush(document);
+        document.markFailed("extraction failed");
+        document = documentRepository.saveAndFlush(document);
+        assertThat(document.getFailureReason()).isEqualTo("extraction failed");
 
-        // Lifecycle transitions: UPLOADED -> ANALYZING -> ANALYZED -> GENERATING -> PENDING_APPROVAL -> APPROVED -> SENT
-        DocumentStatus[] lifecycle = {
-                DocumentStatus.ANALYZING,
-                DocumentStatus.ANALYZED,
-                DocumentStatus.GENERATING,
-                DocumentStatus.PENDING_APPROVAL,
-                DocumentStatus.APPROVED,
-                DocumentStatus.SENT
-        };
+        document.startProcessing();
+        document.markReady();
+        document = documentRepository.saveAndFlush(document);
 
-        for (DocumentStatus nextStatus : lifecycle) {
-            document.setStatus(nextStatus);
-            document = documentRepository.save(document);
-            assertThat(document.getStatus()).isEqualTo(nextStatus);
-        }
-
-        List<Document> sentDocs = documentRepository.findByStatus(DocumentStatus.SENT);
-        assertThat(sentDocs).extracting(Document::getId).contains(document.getId());
+        assertThat(document.getStatus()).isEqualTo(DocumentStatus.READY);
+        assertThat(document.getFailureReason()).isNull();
+        assertThat(documentRepository.findByStatus(DocumentStatus.READY)).extracting(Document::getId).contains(document.getId());
     }
 
     @Test
-    @DisplayName("Should list documents ordered by upload timestamp descending")
-    void shouldFindAllOrderedByUploadTimestampDesc() throws InterruptedException {
-        Document doc1 = documentRepository.save(Document.builder()
-                .filename("doc1.pdf")
-                .contentType("application/pdf")
-                .fileSize(5000L)
-                .storageKey("key1")
-                .uploadTimestamp(Instant.now().minusSeconds(60))
-                .build());
+    @DisplayName("Should list documents newest first")
+    void shouldFindAllNewestFirst() {
+        Document doc1 = documentRepository.saveAndFlush(Document.uploaded("doc1.pdf", "key1", "application/pdf", 5000L, null, null, null));
+        Document doc2 = documentRepository.saveAndFlush(Document.uploaded("doc2.pdf", "key2", "application/pdf", 6000L, null, null, null));
 
-        Document doc2 = documentRepository.save(Document.builder()
-                .filename("doc2.pdf")
-                .contentType("application/pdf")
-                .fileSize(6000L)
-                .storageKey("key2")
-                .uploadTimestamp(Instant.now())
-                .build());
+        List<Document> ordered = documentRepository.findAllByOrderByCreatedAtDesc();
 
-        List<Document> ordered = documentRepository.findAllByOrderByUploadTimestampDesc();
-        assertThat(ordered).isNotEmpty();
-
-        int index1 = ordered.indexOf(doc1);
-        int index2 = ordered.indexOf(doc2);
-        assertThat(index2).isLessThan(index1);
+        assertThat(ordered.indexOf(doc2)).isLessThan(ordered.indexOf(doc1));
     }
 }
-

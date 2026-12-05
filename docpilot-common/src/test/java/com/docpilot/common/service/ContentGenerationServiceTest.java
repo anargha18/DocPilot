@@ -1,33 +1,33 @@
 package com.docpilot.common.service;
 
-import com.docpilot.common.domain.ActionType;
-import com.docpilot.common.domain.ActivityLog;
+import com.docpilot.common.ai.AiGenerationException;
+import com.docpilot.common.audit.AuditTrail;
+import com.docpilot.common.domain.AuditAction;
+import com.docpilot.common.domain.AuditEntityType;
 import com.docpilot.common.domain.Communication;
 import com.docpilot.common.domain.CommunicationStatus;
 import com.docpilot.common.domain.CommunicationType;
 import com.docpilot.common.domain.Document;
 import com.docpilot.common.domain.DocumentAnalysis;
 import com.docpilot.common.domain.DocumentStatus;
+import com.docpilot.common.domain.NotFoundException;
 import com.docpilot.common.observability.DocPilotTracer;
-import com.docpilot.common.repository.ActivityLogRepository;
+import com.docpilot.common.outbox.OutboxWriter;
 import com.docpilot.common.repository.CommunicationRepository;
 import com.docpilot.common.repository.DocumentAnalysisRepository;
 import com.docpilot.common.repository.DocumentRepository;
-import com.docpilot.common.ai.AiGenerationException;
-import com.docpilot.common.outbox.OutboxWriter;
-import com.docpilot.common.testsupport.NoOpTransactionManager;
 import com.docpilot.common.retry.RetryHelper;
+import com.docpilot.common.testsupport.DomainFixtures;
+import com.docpilot.common.testsupport.NoOpTransactionManager;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.beans.factory.ObjectProvider;
 
-import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -36,11 +36,14 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -56,7 +59,7 @@ class ContentGenerationServiceTest {
     private CommunicationRepository communicationRepository;
 
     @Mock
-    private ActivityLogRepository activityLogRepository;
+    private AuditTrail auditTrail;
 
     @Mock
     private OutboxWriter outboxWriter;
@@ -76,15 +79,15 @@ class ContentGenerationServiceTest {
     @Mock
     private ObjectProvider<DocPilotTracer> tracerProvider;
 
-    private RetryHelper retryHelper;
     private ContentGenerationService contentGenerationService;
 
     @BeforeEach
     void setUp() {
         lenient().when(tracerProvider.getIfAvailable()).thenReturn(null);
+        lenient().when(communicationRepository.save(any(Communication.class)))
+                .thenAnswer(i -> DomainFixtures.withId(i.getArgument(0)));
 
-        // Simple RetryHelper without delay
-        retryHelper = new RetryHelper(1, 1, 1.0, 10, new ObjectProvider<>() {
+        RetryHelper retryHelper = new RetryHelper(1, 1, 1.0, 10, new ObjectProvider<>() {
             @Override
             public com.docpilot.common.observability.DocPilotMetrics getObject(Object... args) { return null; }
             @Override
@@ -95,126 +98,18 @@ class ContentGenerationServiceTest {
             public com.docpilot.common.observability.DocPilotMetrics getObject() { return null; }
         });
 
-        contentGenerationService = new ContentGenerationService(
-                documentRepository,
-                documentAnalysisRepository,
-                communicationRepository,
-                activityLogRepository,
-                outboxWriter,
-                documentEmbeddingService,
-                chatClient,
-                retryHelper,
-                tracerProvider,
-                new NoOpTransactionManager()
-        );
+        contentGenerationService = new ContentGenerationService(documentRepository, documentAnalysisRepository,
+                communicationRepository, auditTrail, outboxWriter, documentEmbeddingService, chatClient, retryHelper,
+                tracerProvider, new NoOpTransactionManager());
     }
 
-    @Test
-    @DisplayName("generateContent should throw if document is not found or not in ANALYZED state")
-    void generateContent_InvalidState_Throws() {
-        UUID docId = UUID.randomUUID();
-        when(documentRepository.findById(docId)).thenReturn(Optional.empty());
-
-        assertThatThrownBy(() -> contentGenerationService.generateContent(docId, CommunicationType.EMAIL, "Professional", null))
-                .isInstanceOf(IllegalArgumentException.class)
-                .hasMessageContaining("Document not found");
-
-        Document unanalyzedDoc = Document.builder().status(DocumentStatus.UPLOADED).build();
-        unanalyzedDoc.setId(docId);
-        when(documentRepository.findById(docId)).thenReturn(Optional.of(unanalyzedDoc));
-
-        assertThatThrownBy(() -> contentGenerationService.generateContent(docId, CommunicationType.EMAIL, "Professional", null))
-                .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("analysis has finished");
-        verify(documentRepository, never()).save(any(Document.class)); // F-10: no status change on invalid request
-    }
-
-    @Test
-    @DisplayName("generateContent should generate Email communication, persist draft and outbox event")
-    void generateContent_Email_Success() {
-        UUID docId = UUID.randomUUID();
-        Document document = Document.builder()
-                .filename("memo.pdf")
-                .status(DocumentStatus.ANALYZED)
-                .correlationId("corr-123")
-                .uploadTimestamp(Instant.now())
-                .build();
-        document.setId(docId);
-
-        DocumentAnalysis analysis = DocumentAnalysis.builder()
-                .document(document)
-                .category("EXECUTIVE")
-                .extractedContext("Annual strategic plan")
-                .summary("Strategic targets for FY27")
-                .build();
-
-        when(documentRepository.findById(docId)).thenReturn(Optional.of(document));
-        when(documentAnalysisRepository.findByDocumentId(docId)).thenReturn(Optional.of(analysis));
-        when(documentEmbeddingService.similaritySearchByDocument(any(UUID.class), anyString(), anyInt()))
-                .thenReturn(List.of(new org.springframework.ai.document.Document("Target is 20% growth")));
-
-        // ChatClient fluent mocking
-        when(chatClient.prompt()).thenReturn(requestSpec);
-        when(requestSpec.system(anyString())).thenReturn(requestSpec);
-        when(requestSpec.user(anyString())).thenReturn(requestSpec);
-        when(requestSpec.call()).thenReturn(callResponseSpec);
-        when(callResponseSpec.content()).thenReturn("Subject: FY27 Targets\n\nDear Team, our goal is 20% growth.");
-
-        when(documentRepository.save(any(Document.class))).thenAnswer(i -> i.getArgument(0));
-        when(communicationRepository.save(any(Communication.class))).thenAnswer(i -> {
-            Communication c = i.getArgument(0);
-            c.setId(UUID.randomUUID());
-            return c;
-        });
-
-        Communication result = contentGenerationService.generateContent(docId, CommunicationType.EMAIL, "formal", null);
-
-        assertThat(result).isNotNull();
-        assertThat(result.getType()).isEqualTo(CommunicationType.EMAIL);
-        assertThat(result.getStatus()).isEqualTo(CommunicationStatus.DRAFT);
-        assertThat(result.getGeneratedContent()).contains("Subject: FY27 Targets");
-
-        assertThat(document.getStatus()).isEqualTo(DocumentStatus.PENDING_APPROVAL);
-        verify(outboxWriter).append(eq("COMMUNICATION"), eq(result.getId().toString()), eq("content.generated"),
-                any(), eq("corr-123"), any());
-    }
-
-    @Test
-    @DisplayName("generateContent should truncate social post exceeding 280 characters")
-    void generateContent_SocialTruncatesTo280() {
-        UUID docId = UUID.randomUUID();
-        Document document = Document.builder()
-                .status(DocumentStatus.ANALYZED)
-                .uploadTimestamp(Instant.now())
-                .build();
-        document.setId(docId);
-
-        DocumentAnalysis analysis = DocumentAnalysis.builder()
-                .document(document)
-                .category("NEWS")
-                .summary("Major product launch")
-                .build();
-
-        when(documentRepository.findById(docId)).thenReturn(Optional.of(document));
-        when(documentAnalysisRepository.findByDocumentId(docId)).thenReturn(Optional.of(analysis));
-
-        when(chatClient.prompt()).thenReturn(requestSpec);
-        when(requestSpec.system(anyString())).thenReturn(requestSpec);
-        when(requestSpec.user(anyString())).thenReturn(requestSpec);
-        when(requestSpec.call()).thenReturn(callResponseSpec);
-        when(callResponseSpec.content()).thenReturn("X".repeat(300)); // over 280 chars
-
-        when(documentRepository.save(any(Document.class))).thenAnswer(i -> i.getArgument(0));
-        when(communicationRepository.save(any(Communication.class))).thenAnswer(i -> {
-            Communication c = i.getArgument(0);
-            c.setId(UUID.randomUUID());
-            return c;
-        });
-
-        Communication result = contentGenerationService.generateContent(docId, CommunicationType.SOCIAL, null, "X/Twitter");
-
-        assertThat(result.getGeneratedContent().length()).isLessThanOrEqualTo(280);
-        assertThat(result.getGeneratedContent()).endsWith("...");
+    private Document storedReadyDocument(String category, String summary) {
+        Document document = DomainFixtures.withId(DomainFixtures.readyDocument("memo.pdf"));
+        DocumentAnalysis analysis = DocumentAnalysis.of(document);
+        analysis.update(summary, "Annual strategic plan", category, "[]", null);
+        when(documentRepository.findById(document.getId())).thenReturn(Optional.of(document));
+        when(documentAnalysisRepository.findByDocumentId(document.getId())).thenReturn(Optional.of(analysis));
+        return document;
     }
 
     private void stubChat(String content) {
@@ -226,47 +121,83 @@ class ContentGenerationServiceTest {
     }
 
     @Test
-    @DisplayName("F-10: an AI failure raises AiGenerationException, logs FAILED, and leaves the document status unchanged")
-    void generateContent_AiFailure_DocumentStaysUsable() {
+    @DisplayName("generateContent: unknown document -> NotFoundException; unfinished document -> 409, nothing written")
+    void generateContent_InvalidState_Throws() {
         UUID docId = UUID.randomUUID();
-        Document document = Document.builder().status(DocumentStatus.ANALYZED).uploadTimestamp(Instant.now()).build();
-        document.setId(docId);
-        DocumentAnalysis analysis = DocumentAnalysis.builder().document(document).category("NEWS").summary("Launch").build();
-        when(documentRepository.findById(docId)).thenReturn(Optional.of(document));
-        when(documentAnalysisRepository.findByDocumentId(docId)).thenReturn(Optional.of(analysis));
-        when(chatClient.prompt()).thenThrow(new RuntimeException("provider down"));
+        when(documentRepository.findById(docId)).thenReturn(Optional.empty());
+        assertThatThrownBy(() -> contentGenerationService.generateContent(docId, CommunicationType.EMAIL, "Professional", null))
+                .isInstanceOf(NotFoundException.class);
 
-        assertThatThrownBy(() -> contentGenerationService.generateContent(docId, CommunicationType.EMAIL, null, null))
-                .isInstanceOf(AiGenerationException.class);
+        Document processing = DomainFixtures.withId(DomainFixtures.processingDocument(), docId);
+        when(documentRepository.findById(docId)).thenReturn(Optional.of(processing));
+        assertThatThrownBy(() -> contentGenerationService.generateContent(docId, CommunicationType.EMAIL, "Professional", null))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("analysis has finished");
 
-        assertThat(document.getStatus()).isEqualTo(DocumentStatus.ANALYZED);
-        verify(documentRepository, never()).save(any(Document.class));
-        verify(communicationRepository, never()).save(any(Communication.class));
-        ArgumentCaptor<ActivityLog> logCaptor = ArgumentCaptor.forClass(ActivityLog.class);
-        verify(activityLogRepository).save(logCaptor.capture());
-        assertThat(logCaptor.getValue().getActionType()).isEqualTo(ActionType.FAILED.name());
+        verifyNoInteractions(chatClient, communicationRepository, auditTrail, outboxWriter);
     }
 
     @Test
-    @DisplayName("F-10: generating the other channel for an APPROVED document keeps it APPROVED")
-    void generateContent_ApprovedDocument_KeepsStatus() {
-        UUID docId = UUID.randomUUID();
-        Document document = Document.builder().status(DocumentStatus.APPROVED).uploadTimestamp(Instant.now()).build();
-        document.setId(docId);
-        DocumentAnalysis analysis = DocumentAnalysis.builder().document(document).category("NEWS").summary("Launch").build();
-        when(documentRepository.findById(docId)).thenReturn(Optional.of(document));
-        when(documentAnalysisRepository.findByDocumentId(docId)).thenReturn(Optional.of(analysis));
-        stubChat("Short social post #DocPilot");
-        when(communicationRepository.save(any(Communication.class))).thenAnswer(i -> {
-            Communication c = i.getArgument(0);
-            c.setId(UUID.randomUUID());
-            return c;
-        });
+    @DisplayName("generateContent: email subject is split from the body; draft, audit and outbox event are written")
+    void generateContent_Email_Success() {
+        Document document = storedReadyDocument("EXECUTIVE", "Strategic targets for FY27");
+        when(documentEmbeddingService.similaritySearchByDocument(any(UUID.class), anyString(), anyInt()))
+                .thenReturn(List.of(new org.springframework.ai.document.Document("Target is 20% growth")));
+        stubChat("Subject: FY27 Targets\n\nDear Team, our goal is 20% growth.");
 
-        Communication result = contentGenerationService.generateContent(docId, CommunicationType.SOCIAL, null, null);
+        Communication result = contentGenerationService.generateContent(document.getId(), CommunicationType.EMAIL, "formal", null);
 
+        assertThat(result.getType()).isEqualTo(CommunicationType.EMAIL);
         assertThat(result.getStatus()).isEqualTo(CommunicationStatus.DRAFT);
-        assertThat(document.getStatus()).isEqualTo(DocumentStatus.APPROVED);
+        assertThat(result.getSubject()).isEqualTo("FY27 Targets");
+        assertThat(result.getBody()).isEqualTo("Dear Team, our goal is 20% growth.");
+        assertThat(result.getRevisions()).hasSize(1);
+        assertThat(document.getStatus()).as("generation never changes the document").isEqualTo(DocumentStatus.READY);
+
+        verify(auditTrail).communication(eq(result), eq(AuditAction.COMMUNICATION_GENERATED), anyString(), anyMap());
+        verify(outboxWriter).append(eq("COMMUNICATION"), eq(result.getId().toString()), eq("content.generated"),
+                any(), eq(document.getCorrelationId()), any());
         verify(documentRepository, never()).save(any(Document.class));
+    }
+
+    @Test
+    @DisplayName("generateContent truncates a social post exceeding 280 characters")
+    void generateContent_SocialTruncatesTo280() {
+        Document document = storedReadyDocument("NEWS", "Major product launch");
+        stubChat("X".repeat(300));
+
+        Communication result = contentGenerationService.generateContent(document.getId(), CommunicationType.SOCIAL, null, "X/Twitter");
+
+        assertThat(result.getBody()).hasSizeLessThanOrEqualTo(280).endsWith("...");
+        assertThat(result.getSubject()).isNull();
+    }
+
+    @Test
+    @DisplayName("An AI failure raises AiGenerationException, audits the failure, and writes no draft")
+    void generateContent_AiFailure_DocumentStaysUsable() {
+        Document document = storedReadyDocument("NEWS", "Launch");
+        when(chatClient.prompt()).thenThrow(new RuntimeException("provider down"));
+
+        assertThatThrownBy(() -> contentGenerationService.generateContent(document.getId(), CommunicationType.EMAIL, null, null))
+                .isInstanceOf(AiGenerationException.class);
+
+        assertThat(document.getStatus()).isEqualTo(DocumentStatus.READY);
+        verify(communicationRepository, never()).save(any(Communication.class));
+        verify(auditTrail).record(eq(document.getId()), eq(AuditEntityType.DOCUMENT), eq(document.getId()),
+                eq(AuditAction.COMMUNICATION_GENERATION_FAILED), anyString(), anyMap(), isNull());
+        verifyNoInteractions(outboxWriter);
+    }
+
+    @Test
+    @DisplayName("Several drafts per document and channel are allowed; each is independent")
+    void generateContent_SecondChannel() {
+        Document document = storedReadyDocument("NEWS", "Launch");
+        stubChat("Short social post #DocPilot");
+
+        Communication first = contentGenerationService.generateContent(document.getId(), CommunicationType.SOCIAL, null, null);
+        Communication second = contentGenerationService.generateContent(document.getId(), CommunicationType.SOCIAL, null, null);
+
+        assertThat(first.getId()).isNotEqualTo(second.getId());
+        assertThat(second.getStatus()).isEqualTo(CommunicationStatus.DRAFT);
     }
 }

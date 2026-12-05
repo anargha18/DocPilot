@@ -1,35 +1,42 @@
 package com.docpilot.api.controller;
 
-import com.docpilot.common.domain.ActionType;
-import com.docpilot.common.domain.ActivityLog;
+import com.docpilot.common.audit.AuditTrail;
+import com.docpilot.common.domain.AuditAction;
+import com.docpilot.common.domain.AuditEvent;
 import com.docpilot.common.domain.Communication;
+import com.docpilot.common.domain.CommunicationRevision;
 import com.docpilot.common.domain.CommunicationStatus;
 import com.docpilot.common.domain.CommunicationType;
 import com.docpilot.common.domain.Document;
 import com.docpilot.common.domain.DocumentAnalysis;
 import com.docpilot.common.domain.DocumentStatus;
+import com.docpilot.common.domain.InvalidStateTransitionException;
 import com.docpilot.common.domain.OutboxEvent;
+import com.docpilot.common.domain.RevisionSource;
 import com.docpilot.common.event.KafkaTopics;
-import com.docpilot.common.repository.ActivityLogRepository;
+import com.docpilot.common.repository.AuditEventRepository;
 import com.docpilot.common.repository.CommunicationRepository;
+import com.docpilot.common.repository.CommunicationRevisionRepository;
 import com.docpilot.common.repository.DocumentAnalysisRepository;
 import com.docpilot.common.repository.DocumentRepository;
 import com.docpilot.common.repository.OutboxEventRepository;
-import com.docpilot.common.service.CommunicationExecutionService;
-import com.docpilot.common.service.DocumentEmbeddingService;
+import com.docpilot.common.testsupport.DomainFixtures;
+import com.docpilot.common.testsupport.PostgresTestDatabase;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
 import org.springframework.security.test.context.support.WithMockUser;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
-import java.time.Instant;
 import java.util.List;
-import java.util.UUID;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -44,6 +51,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
 @WithMockUser(username = "testuser", roles = {"USER"})
+@Import(PostgresTestDatabase.class)
 class CommunicationReviewIntegrationTest {
 
     @Autowired
@@ -59,234 +67,157 @@ class CommunicationReviewIntegrationTest {
     private CommunicationRepository communicationRepository;
 
     @Autowired
-    private ActivityLogRepository activityLogRepository;
+    private CommunicationRevisionRepository revisionRepository;
+
+    @Autowired
+    private AuditEventRepository auditEventRepository;
 
     @Autowired
     private OutboxEventRepository outboxEventRepository;
 
     @Autowired
-    private DocumentEmbeddingService documentEmbeddingService;
+    private AuditTrail auditTrail;
 
     @Autowired
-    private CommunicationExecutionService communicationExecutionService;
+    private PlatformTransactionManager transactionManager;
 
-    private Document createAnalyzedDocumentWithDraftCommunication(CommunicationType type) {
-        Document document = Document.builder()
-                .filename("q3-financial-report.pdf")
-                .storageKey("reports/q3-financial-report.pdf")
-                .contentType("application/pdf")
-                .fileSize(4096L)
-                .uploadTimestamp(Instant.now())
-                .status(DocumentStatus.PENDING_APPROVAL)
-                .build();
-        document = documentRepository.save(document);
+    /** A READY document with its analysis, a generated draft and the audit trail the pipeline would have written. */
+    private Communication createDraft(CommunicationType type) {
+        return new TransactionTemplate(transactionManager).execute(status -> {
+            Document document = documentRepository.save(DomainFixtures.readyDocument("q3-financial-report.pdf"));
+            DocumentAnalysis analysis = DocumentAnalysis.of(document);
+            analysis.update("Company achieved $50M gross revenue in Q3, up 22% YoY.",
+                    "Q3 Financial performance summary with gross revenue $50M.", "FINANCIAL", "[]", null);
+            documentAnalysisRepository.save(analysis);
+            auditTrail.document(document, AuditAction.DOCUMENT_UPLOADED, "Uploaded q3-financial-report.pdf", null);
+            auditTrail.document(document, AuditAction.DOCUMENT_ANALYZED, "Document analyzed: category FINANCIAL", null);
 
-        DocumentAnalysis analysis = DocumentAnalysis.builder()
-                .document(document)
-                .category("FINANCIAL")
-                .extractedContext("Q3 Financial performance summary with gross revenue $50M.")
-                .summary("Company achieved $50M gross revenue in Q3, up 22% YoY.")
-                .build();
-        documentAnalysisRepository.save(analysis);
-
-        // Record initial activity logs
-        activityLogRepository.save(ActivityLog.builder()
-                .documentId(document.getId())
-                .actionType(ActionType.DOCUMENT_UPLOADED)
-                .details("Uploaded q3-financial-report.pdf")
-                .timestamp(Instant.now().minusSeconds(30))
-                .build());
-
-        activityLogRepository.save(ActivityLog.builder()
-                .documentId(document.getId())
-                .actionType(ActionType.DOCUMENT_ANALYZED)
-                .details("Document analyzed: category FINANCIAL")
-                .timestamp(Instant.now().minusSeconds(20))
-                .build());
-
-        ActionType selectionAction = (type == CommunicationType.EMAIL) ? ActionType.EMAIL_SELECTED : ActionType.SOCIAL_SELECTED;
-        activityLogRepository.save(ActivityLog.builder()
-                .documentId(document.getId())
-                .actionType(selectionAction)
-                .details("User selected communication channel: " + type)
-                .timestamp(Instant.now().minusSeconds(10))
-                .build());
-
-        Communication comm = Communication.builder()
-                .document(document)
-                .type(type)
-                .generatedContent("Subject: Q3 Financial Results\n\nWe are delighted to report $50M in revenue.")
-                .status(CommunicationStatus.DRAFT)
-                .editCount(0)
-                .edited(false)
-                .build();
-        comm = communicationRepository.save(comm);
-
-        activityLogRepository.save(ActivityLog.builder()
-                .documentId(document.getId())
-                .actionType(ActionType.CONTENT_GENERATED)
-                .details("Generated " + type + " communication (id: " + comm.getId() + ")")
-                .timestamp(Instant.now().minusSeconds(5))
-                .build());
-
-        return document;
+            Communication comm = communicationRepository.save(type == CommunicationType.EMAIL
+                    ? Communication.draft(document, type, "Q3 Financial Results",
+                            "We are delighted to report $50M in revenue.", null)
+                    : Communication.draft(document, type, null, "Q3 revenue hit $50M! #DocPilot", null));
+            auditTrail.communication(comm, AuditAction.COMMUNICATION_GENERATED, "Generated " + type + " draft",
+                    Map.of("type", type));
+            return comm;
+        });
     }
 
     @Test
-    @DisplayName("GET /api/communications/{id} returns draft communication details")
+    @DisplayName("GET /api/communications/{id} returns the draft with structured subject and body")
     void shouldGetCommunicationDraft() throws Exception {
-        Document doc = createAnalyzedDocumentWithDraftCommunication(CommunicationType.EMAIL);
-        Communication comm = communicationRepository.findByDocumentId(doc.getId()).get(0);
+        Communication comm = createDraft(CommunicationType.EMAIL);
 
         mockMvc.perform(get("/api/communications/" + comm.getId()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.id").value(comm.getId().toString()))
-                .andExpect(jsonPath("$.documentId").value(doc.getId().toString()))
+                .andExpect(jsonPath("$.documentId").value(comm.getDocumentId().toString()))
                 .andExpect(jsonPath("$.type").value("EMAIL"))
                 .andExpect(jsonPath("$.status").value("DRAFT"))
-                .andExpect(jsonPath("$.generatedContent").value(containsString("Q3 Financial Results")))
-                .andExpect(jsonPath("$.editCount").value(0))
-                .andExpect(jsonPath("$.edited").value(false));
+                .andExpect(jsonPath("$.subject").value("Q3 Financial Results"))
+                .andExpect(jsonPath("$.body").value(containsString("$50M")))
+                .andExpect(jsonPath("$.editCount").value(0));
     }
 
     @Test
     @DisplayName("DOD 1: Single edit succeeds, but a second edit attempt is rejected with a clear error and not silently overwritten")
     void shouldAllowSingleEditAndRejectSecondEditAttempt() throws Exception {
-        Document doc = createAnalyzedDocumentWithDraftCommunication(CommunicationType.EMAIL);
-        Communication comm = communicationRepository.findByDocumentId(doc.getId()).get(0);
+        Communication comm = createDraft(CommunicationType.EMAIL);
 
-        String firstEditPayload = """
-                {
-                    "editedContent": "Subject: Q3 Financial Milestone - $50M Reached\\n\\nTeam, our Q3 revenue crossed $50M with 22% YoY growth."
-                }
-                """;
-
-        // 1. First edit must succeed
+        // 1. First edit (legacy format: subject as a leading line) succeeds and keeps the draft reviewable
         mockMvc.perform(patch("/api/communications/" + comm.getId())
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content(firstEditPayload))
+                        .content("""
+                                {"editedContent": "Subject: Q3 Financial Milestone - $50M Reached\\n\\nTeam, our Q3 revenue crossed $50M with 22% YoY growth."}
+                                """))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.id").value(comm.getId().toString()))
-                .andExpect(jsonPath("$.status").value("EDITED"))
+                .andExpect(jsonPath("$.status").value("DRAFT"))
                 .andExpect(jsonPath("$.editCount").value(1))
-                .andExpect(jsonPath("$.edited").value(true))
-                .andExpect(jsonPath("$.editedContent").value(containsString("Q3 Financial Milestone - $50M Reached")))
-                .andExpect(jsonPath("$.generatedContent").value(containsString("Subject: Q3 Financial Results")));
+                .andExpect(jsonPath("$.subject").value("Q3 Financial Milestone - $50M Reached"))
+                .andExpect(jsonPath("$.body").value(containsString("22% YoY growth")));
 
-        // Verify database state after first edit
-        Communication afterFirstEdit = communicationRepository.findById(comm.getId()).orElseThrow();
-        assertThat(afterFirstEdit.getStatus()).isEqualTo(CommunicationStatus.EDITED);
-        assertThat(afterFirstEdit.getEditCount()).isEqualTo(1);
-        assertThat(afterFirstEdit.isEdited()).isTrue();
-        assertThat(afterFirstEdit.getEditedContent()).contains("Q3 Financial Milestone - $50M Reached");
-
-        // Verify CONTENT_EDITED recorded in ActivityLog
-        List<ActivityLog> logsAfterFirstEdit = activityLogRepository.findByDocumentIdOrderByTimestampAsc(doc.getId());
-        assertThat(logsAfterFirstEdit).anyMatch(l -> ActionType.CONTENT_EDITED.name().equals(l.getActionType()));
+        List<CommunicationRevision> revisions = revisionRepository.findByCommunicationIdOrderByRevisionNumberAsc(comm.getId());
+        assertThat(revisions).extracting(CommunicationRevision::getSource)
+                .containsExactly(RevisionSource.GENERATED, RevisionSource.USER_EDIT);
+        assertThat(revisions.get(0).getSubject()).isEqualTo("Q3 Financial Results"); // the original is kept
+        assertThat(auditEventRepository.findByDocumentIdOrderByIdAsc(comm.getDocumentId()))
+                .extracting(AuditEvent::getAction).contains(AuditAction.COMMUNICATION_EDITED);
 
         // 2. Second edit attempt MUST be rejected with a clear error
-        String secondEditPayload = """
-                {
-                    "editedContent": "Subject: Malicious Overwrite\\n\\nThis should be blocked."
-                }
-                """;
-
         mockMvc.perform(patch("/api/communications/" + comm.getId())
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content(secondEditPayload))
+                        .content("{\"subject\": \"Malicious Overwrite\", \"body\": \"This should be blocked.\"}"))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.error").value("Invalid State"))
                 .andExpect(jsonPath("$.message").value(containsString("already been edited once")));
 
-        // Verify second edit was NOT silently overwritten in the database
         Communication afterSecondAttempt = communicationRepository.findById(comm.getId()).orElseThrow();
         assertThat(afterSecondAttempt.getEditCount()).isEqualTo(1);
-        assertThat(afterSecondAttempt.getEditedContent()).contains("Q3 Financial Milestone - $50M Reached");
-        assertThat(afterSecondAttempt.getEditedContent()).doesNotContain("Malicious Overwrite");
+        assertThat(afterSecondAttempt.getSubject()).isEqualTo("Q3 Financial Milestone - $50M Reached");
+        assertThat(afterSecondAttempt.getBody()).doesNotContain("blocked");
+        assertThat(revisionRepository.findByCommunicationIdOrderByRevisionNumberAsc(comm.getId())).hasSize(2);
     }
 
     @Test
-    @DisplayName("POST /api/communications/{id}/approve transitions to APPROVED, updates Document, writes ActivityLog, and emits content.approved")
+    @DisplayName("POST /approve moves the communication to APPROVED, audits it, emits content.approved; the document stays READY")
     void shouldApproveCommunicationAndEmitContentApproved() throws Exception {
-        Document doc = createAnalyzedDocumentWithDraftCommunication(CommunicationType.EMAIL);
-        Communication comm = communicationRepository.findByDocumentId(doc.getId()).get(0);
+        Communication comm = createDraft(CommunicationType.EMAIL);
 
-        // Optional edit before approval
         mockMvc.perform(patch("/api/communications/" + comm.getId())
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"editedContent\": \"Subject: Approved Q3 Communication\\n\\nFinal validated body.\"}"))
+                        .content("{\"subject\": \"Approved Q3 Communication\", \"body\": \"Final validated body.\"}"))
                 .andExpect(status().isOk());
 
-        // Call POST /approve
         mockMvc.perform(post("/api/communications/" + comm.getId() + "/approve"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.id").value(comm.getId().toString()))
-                .andExpect(jsonPath("$.status").value("APPROVED"));
+                .andExpect(jsonPath("$.status").value("APPROVED"))
+                .andExpect(jsonPath("$.approvedAt").isNotEmpty());
 
-        // Verify Communication in database
-        Communication approvedComm = communicationRepository.findById(comm.getId()).orElseThrow();
-        assertThat(approvedComm.getStatus()).isEqualTo(CommunicationStatus.APPROVED);
+        assertThat(communicationRepository.findById(comm.getId()).orElseThrow().getStatus())
+                .isEqualTo(CommunicationStatus.APPROVED);
+        assertThat(documentRepository.findById(comm.getDocumentId()).orElseThrow().getStatus())
+                .isEqualTo(DocumentStatus.READY);
+        assertThat(auditEventRepository.findByDocumentIdOrderByIdAsc(comm.getDocumentId()))
+                .filteredOn(e -> e.getAction() == AuditAction.COMMUNICATION_APPROVED)
+                .singleElement()
+                .satisfies(e -> assertThat(e.getActor()).isEqualTo("testuser"));
 
-        // Verify Document status transitioned to APPROVED
-        Document updatedDoc = documentRepository.findById(doc.getId()).orElseThrow();
-        assertThat(updatedDoc.getStatus()).isEqualTo(DocumentStatus.APPROVED);
-
-        // Verify ActivityLog entry for CONTENT_APPROVED
-        List<ActivityLog> logs = activityLogRepository.findByDocumentIdOrderByTimestampAsc(doc.getId());
-        assertThat(logs).anyMatch(l -> ActionType.CONTENT_APPROVED.name().equals(l.getActionType()));
-
-        // Verify Transactional Outbox event emitted for content.approved
         List<OutboxEvent> outboxEvents = outboxEventRepository.findByAggregateTypeAndAggregateId("COMMUNICATION", comm.getId().toString());
         assertThat(outboxEvents).anyMatch(e -> KafkaTopics.CONTENT_APPROVED.equals(e.getEventType())
                 && e.getPayload().contains(comm.getId().toString())
                 && e.getPayload().contains("Approved Q3 Communication")
+                && e.getPayload().contains("Final validated body.")
                 && e.getPayload().contains("APPROVED"));
 
-        // Verify subsequent edit is blocked after approval
+        // Edits and a second approval are blocked after approval
         mockMvc.perform(patch("/api/communications/" + comm.getId())
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"editedContent\": \"Post-approval edit attempt\"}"))
+                        .content("{\"body\": \"Post-approval edit attempt\"}"))
                 .andExpect(status().isConflict());
-
-        // Verify subsequent approval attempt is blocked (already approved)
         mockMvc.perform(post("/api/communications/" + comm.getId() + "/approve"))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.message").value(containsString("already been approved")));
     }
 
     @Test
-    @DisplayName("POST /api/communications/{id}/reject transitions to REJECTED, resets Document to ANALYZED, and stops pipeline")
-    void shouldRejectCommunicationAndResetDocumentToAnalyzed() throws Exception {
-        Document doc = createAnalyzedDocumentWithDraftCommunication(CommunicationType.EMAIL);
-        Communication comm = communicationRepository.findByDocumentId(doc.getId()).get(0);
-
-        // Clear outbox events prior to test to ensure no events are emitted on reject
+    @DisplayName("POST /reject moves the communication to REJECTED and emits nothing; the user can generate another draft")
+    void shouldRejectCommunicationAndAllowAnotherDraft() throws Exception {
+        Communication comm = createDraft(CommunicationType.EMAIL);
         outboxEventRepository.deleteAll();
 
-        // Call POST /reject
         mockMvc.perform(post("/api/communications/" + comm.getId() + "/reject"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.id").value(comm.getId().toString()))
                 .andExpect(jsonPath("$.status").value("REJECTED"));
 
-        // Verify Communication status is REJECTED
-        Communication rejectedComm = communicationRepository.findById(comm.getId()).orElseThrow();
-        assertThat(rejectedComm.getStatus()).isEqualTo(CommunicationStatus.REJECTED);
+        assertThat(communicationRepository.findById(comm.getId()).orElseThrow().getStatus())
+                .isEqualTo(CommunicationStatus.REJECTED);
+        assertThat(documentRepository.findById(comm.getDocumentId()).orElseThrow().getStatus())
+                .isEqualTo(DocumentStatus.READY);
+        assertThat(auditEventRepository.findByDocumentIdOrderByIdAsc(comm.getDocumentId()))
+                .extracting(AuditEvent::getAction).contains(AuditAction.COMMUNICATION_REJECTED);
+        assertThat(outboxEventRepository.findAll()).isEmpty();
 
-        // Verify Document status is reset to ANALYZED so user can try the other communication type
-        Document resetDoc = documentRepository.findById(doc.getId()).orElseThrow();
-        assertThat(resetDoc.getStatus()).isEqualTo(DocumentStatus.ANALYZED);
-
-        // Verify ActivityLog entry for CONTENT_REJECTED
-        List<ActivityLog> logs = activityLogRepository.findByDocumentIdOrderByTimestampAsc(doc.getId());
-        assertThat(logs).anyMatch(l -> ActionType.CONTENT_REJECTED.name().equals(l.getActionType()));
-
-        // Verify pipeline stopped: NO outbox event emitted for content.approved
-        List<OutboxEvent> outboxEvents = outboxEventRepository.findByAggregateTypeAndAggregateId("COMMUNICATION", comm.getId().toString());
-        assertThat(outboxEvents).noneMatch(e -> KafkaTopics.CONTENT_APPROVED.equals(e.getEventType()));
-
-        // Verify that user CAN now try the other communication type (SOCIAL) since document is back in ANALYZED state!
-        mockMvc.perform(post("/api/documents/" + doc.getId() + "/communications")
+        // The document is still READY, so another draft (either channel) can be generated
+        mockMvc.perform(post("/api/documents/" + comm.getDocumentId() + "/communications")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"type\": \"SOCIAL\"}"))
                 .andExpect(status().isCreated())
@@ -295,70 +226,50 @@ class CommunicationReviewIntegrationTest {
     }
 
     @Test
-    @DisplayName("DOD 2: Only APPROVED communications ever reach the execution stage — sneaking a DRAFT communication is blocked")
-    void shouldBlockDraftCommunicationFromReachingExecutionStage() {
-        Document doc = createAnalyzedDocumentWithDraftCommunication(CommunicationType.EMAIL);
-        Communication draftComm = communicationRepository.findByDocumentId(doc.getId()).get(0);
+    @DisplayName("DOD 2: Only APPROVED communications can enter delivery; a DRAFT cannot be claimed for sending")
+    void shouldBlockDraftCommunicationFromReachingDelivery() throws Exception {
+        Communication draft = createDraft(CommunicationType.EMAIL);
+        TransactionTemplate tx = new TransactionTemplate(transactionManager);
 
-        assertThat(draftComm.getStatus()).isEqualTo(CommunicationStatus.DRAFT);
-
-        // Attempting to execute DRAFT communication directly MUST be blocked
-        assertThatThrownBy(() -> communicationExecutionService.execute(draftComm.getId()))
-                .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("only APPROVED communications can reach the execution stage")
-                .hasMessageContaining(draftComm.getId().toString())
+        assertThatThrownBy(() -> tx.executeWithoutResult(status ->
+                communicationRepository.findById(draft.getId()).orElseThrow().startSending()))
+                .isInstanceOf(InvalidStateTransitionException.class)
                 .hasMessageContaining("DRAFT");
 
-        // Attempting to execute with entity directly MUST also be blocked
-        assertThatThrownBy(() -> communicationExecutionService.execute(draftComm))
-                .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("only APPROVED communications can reach the execution stage");
+        mockMvc.perform(post("/api/communications/" + draft.getId() + "/approve")).andExpect(status().isOk());
 
-        // Now edit and approve the communication
-        draftComm.setEditedContent("Subject: Final Approval\n\nApproved message.");
-        draftComm.setStatus(CommunicationStatus.APPROVED);
-        Communication approvedComm = communicationRepository.save(draftComm);
-
-        // Now executing the APPROVED communication succeeds
-        boolean executed = communicationExecutionService.execute(approvedComm.getId());
-        assertThat(executed).isTrue();
+        tx.executeWithoutResult(status -> communicationRepository.findById(draft.getId()).orElseThrow().startSending());
+        assertThat(communicationRepository.findById(draft.getId()).orElseThrow().getStatus())
+                .isEqualTo(CommunicationStatus.SENDING);
     }
 
     @Test
-    @DisplayName("DOD 3: Activity history for a document shows the full edit/approve trail")
+    @DisplayName("DOD 3: Activity history for a document shows the full generate/edit/approve trail with actors")
     void shouldShowFullActivityTrailForDocument() throws Exception {
-        Document doc = createAnalyzedDocumentWithDraftCommunication(CommunicationType.EMAIL);
-        Communication comm = communicationRepository.findByDocumentId(doc.getId()).get(0);
+        Communication comm = createDraft(CommunicationType.EMAIL);
 
-        // 1. Edit the communication
         mockMvc.perform(patch("/api/communications/" + comm.getId())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"editedContent\": \"Subject: Edited Trail Test\\n\\nEdited body.\"}"))
                 .andExpect(status().isOk());
-
-        // 2. Approve the communication
         mockMvc.perform(post("/api/communications/" + comm.getId() + "/approve"))
                 .andExpect(status().isOk());
 
-        // 3. Verify ActivityLog database trail contains all sequential phases
-        List<ActivityLog> logs = activityLogRepository.findByDocumentIdOrderByTimestampAsc(doc.getId());
-        List<String> actionTypes = logs.stream().map(ActivityLog::getActionType).toList();
+        List<AuditEvent> trail = auditEventRepository.findByDocumentIdOrderByIdAsc(comm.getDocumentId());
+        assertThat(trail).extracting(AuditEvent::getAction).containsExactly(
+                AuditAction.DOCUMENT_UPLOADED,
+                AuditAction.DOCUMENT_ANALYZED,
+                AuditAction.COMMUNICATION_GENERATED,
+                AuditAction.COMMUNICATION_EDITED,
+                AuditAction.COMMUNICATION_APPROVED);
 
-        assertThat(actionTypes).containsSubsequence(
-                ActionType.DOCUMENT_UPLOADED.name(),
-                ActionType.DOCUMENT_ANALYZED.name(),
-                ActionType.EMAIL_SELECTED.name(),
-                ActionType.CONTENT_GENERATED.name(),
-                ActionType.CONTENT_EDITED.name(),
-                ActionType.CONTENT_APPROVED.name()
-        );
-
-        // 4. Verify Activity history API endpoint GET /api/documents/{id}/activities
-        mockMvc.perform(get("/api/documents/" + doc.getId() + "/activities"))
+        mockMvc.perform(get("/api/documents/" + comm.getDocumentId() + "/activities"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$").isArray())
-                .andExpect(jsonPath("$.length()").value(logs.size()))
-                .andExpect(jsonPath("$[?(@.actionType == 'CONTENT_EDITED')]").isNotEmpty())
-                .andExpect(jsonPath("$[?(@.actionType == 'CONTENT_APPROVED')]").isNotEmpty());
+                .andExpect(jsonPath("$.length()").value(trail.size()))
+                .andExpect(jsonPath("$[3].action").value("COMMUNICATION_EDITED"))
+                .andExpect(jsonPath("$[3].entityType").value("COMMUNICATION"))
+                .andExpect(jsonPath("$[3].entityId").value(comm.getId().toString()))
+                .andExpect(jsonPath("$[3].actor").value("testuser"))
+                .andExpect(jsonPath("$[4].action").value("COMMUNICATION_APPROVED"));
     }
 }

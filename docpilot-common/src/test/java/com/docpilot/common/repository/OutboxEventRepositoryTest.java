@@ -36,7 +36,7 @@ class OutboxEventRepositoryTest extends AbstractPostgresRepositoryTest {
         assertThat(event.getPayload()).isEqualTo(payload);
 
         // Find unpublished events
-        List<OutboxEvent> unpublished = outboxEventRepository.findByPublishedFalseOrderByCreatedAtAsc();
+        List<OutboxEvent> unpublished = outboxEventRepository.findByPublishedAtIsNullOrderByCreatedAtAsc();
         assertThat(unpublished).extracting(OutboxEvent::getId).contains(event.getId());
 
         // Find by aggregate
@@ -45,10 +45,10 @@ class OutboxEventRepositoryTest extends AbstractPostgresRepositoryTest {
         assertThat(byAggregate.get(0).getId()).isEqualTo(event.getId());
 
         // Mark as published
-        event.setPublished(true);
+        event.markPublished(java.time.Instant.now());
         outboxEventRepository.save(event);
 
-        List<OutboxEvent> afterPublish = outboxEventRepository.findByPublishedFalseOrderByCreatedAtAsc();
+        List<OutboxEvent> afterPublish = outboxEventRepository.findByPublishedAtIsNullOrderByCreatedAtAsc();
         assertThat(afterPublish).extracting(OutboxEvent::getId).doesNotContain(event.getId());
     }
 }

@@ -1,6 +1,6 @@
 package com.docpilot.api.controller;
 
-import com.docpilot.api.dto.ActivityLogResponse;
+import com.docpilot.api.dto.AuditEventResponse;
 import com.docpilot.api.dto.DocumentResponse;
 import com.docpilot.api.service.DocumentService;
 import io.swagger.v3.oas.annotations.Operation;
@@ -37,7 +37,7 @@ public class DocumentController {
 
     @Operation(
             summary = "Upload a document",
-            description = "Uploads a document (PDF, DOCX, TXT) to MinIO object storage, saves metadata in PostgreSQL, and enqueues a Transactional Outbox event to Kafka for asynchronous AI processing.",
+            description = "Uploads a document (PDF, DOCX, TXT) to S3-compatible object storage, saves metadata in PostgreSQL, and enqueues a Transactional Outbox event to Kafka for asynchronous AI processing.",
             security = @SecurityRequirement(name = "BearerAuth")
     )
     @ApiResponses(value = {
@@ -119,7 +119,7 @@ public class DocumentController {
 
     @Operation(
             summary = "List all documents",
-            description = "Returns all uploaded documents ordered by upload timestamp descending.",
+            description = "Returns all uploaded documents, newest first.",
             security = @SecurityRequirement(name = "BearerAuth")
     )
     @ApiResponses(value = {
@@ -140,14 +140,18 @@ public class DocumentController {
 
     @Operation(
             summary = "Get document activity history",
-            description = "Retrieves the complete chronological audit trail of all lifecycle events for a specific document.",
+            description = "Retrieves the chronological audit trail of the document and its communications (who did what, when).",
             security = @SecurityRequirement(name = "BearerAuth")
     )
     @ApiResponses(value = {
             @ApiResponse(
                     responseCode = "200",
                     description = "Chronological activity log retrieved",
-                    content = @Content(mediaType = "application/json", array = @ArraySchema(schema = @Schema(implementation = ActivityLogResponse.class)))
+                    content = @Content(mediaType = "application/json", array = @ArraySchema(schema = @Schema(implementation = AuditEventResponse.class)))
+            ),
+            @ApiResponse(
+                    responseCode = "404",
+                    description = "Document not found"
             ),
             @ApiResponse(
                     responseCode = "401",
@@ -155,7 +159,7 @@ public class DocumentController {
             )
     })
     @GetMapping({"/{id}/activities", "/{id}/history"})
-    public ResponseEntity<List<ActivityLogResponse>> getActivityHistory(
+    public ResponseEntity<List<AuditEventResponse>> getActivityHistory(
             @Parameter(description = "Document UUID", required = true)
             @PathVariable("id") UUID id) {
         return ResponseEntity.ok(documentService.getActivityHistory(id));

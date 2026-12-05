@@ -1,18 +1,16 @@
 package com.docpilot.common.repository;
 
 import com.docpilot.common.AbstractPostgresRepositoryTest;
-import com.docpilot.common.domain.ProcessedEvent;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 @Transactional
 class ProcessedEventRepositoryTest extends AbstractPostgresRepositoryTest {
@@ -21,43 +19,41 @@ class ProcessedEventRepositoryTest extends AbstractPostgresRepositoryTest {
     private ProcessedEventRepository processedEventRepository;
 
     @Test
-    @DisplayName("Should persist and check existence of processed events")
-    void shouldPersistAndCheckProcessedEvent() {
+    @DisplayName("insertIfAbsent records an event once per consumer and reports duplicates without failing")
+    void shouldInsertOncePerConsumer() {
         String eventId = UUID.randomUUID().toString();
-        String consumerName = "dummy-consumer";
 
-        assertThat(processedEventRepository.existsByEventIdAndConsumerName(eventId, consumerName)).isFalse();
+        assertThat(processedEventRepository.existsByEventIdAndConsumerName(eventId, "consumer-a")).isFalse();
+        assertThat(processedEventRepository.insertIfAbsent("consumer-a", eventId, Instant.now())).isEqualTo(1);
+        assertThat(processedEventRepository.insertIfAbsent("consumer-a", eventId, Instant.now())).isZero();
+        assertThat(processedEventRepository.insertIfAbsent("consumer-b", eventId, Instant.now())).isEqualTo(1);
 
-        ProcessedEvent record = processedEventRepository.save(ProcessedEvent.builder()
-                .eventId(eventId)
-                .consumerName(consumerName)
-                .processedAt(Instant.now())
-                .payloadHash("abc123hash")
-                .build());
-
-        assertThat(record.getId()).isNotNull();
-        assertThat(processedEventRepository.existsByEventIdAndConsumerName(eventId, consumerName)).isTrue();
-        assertThat(processedEventRepository.existsByEventIdAndConsumerName(eventId, "different-consumer")).isFalse();
+        assertThat(processedEventRepository.existsByEventIdAndConsumerName(eventId, "consumer-a")).isTrue();
+        assertThat(processedEventRepository.existsByEventIdAndConsumerName(eventId, "consumer-c")).isFalse();
     }
 
     @Test
-    @DisplayName("Should enforce uniqueness on (event_id, consumer_name)")
-    void shouldEnforceUniqueConstraint() {
+    @DisplayName("deleteByEventId forgets an event for every consumer (DLQ replay)")
+    void shouldDeleteForAllConsumers() {
         String eventId = UUID.randomUUID().toString();
-        String consumerName = "audit-consumer";
+        processedEventRepository.insertIfAbsent("consumer-a", eventId, Instant.now());
+        processedEventRepository.insertIfAbsent("consumer-b", eventId, Instant.now());
 
-        processedEventRepository.saveAndFlush(ProcessedEvent.builder()
-                .eventId(eventId)
-                .consumerName(consumerName)
-                .processedAt(Instant.now())
-                .build());
+        assertThat(processedEventRepository.deleteByEventId(eventId)).isEqualTo(2);
+        assertThat(processedEventRepository.existsByEventIdAndConsumerName(eventId, "consumer-a")).isFalse();
+    }
 
-        assertThatThrownBy(() -> {
-            processedEventRepository.saveAndFlush(ProcessedEvent.builder()
-                    .eventId(eventId)
-                    .consumerName(consumerName)
-                    .processedAt(Instant.now())
-                    .build());
-        }).isInstanceOf(DataIntegrityViolationException.class);
+    @Test
+    @DisplayName("deleteProcessedBefore purges only markers older than the cutoff")
+    void shouldPurgeOldMarkers() {
+        String oldEvent = UUID.randomUUID().toString();
+        String recentEvent = UUID.randomUUID().toString();
+        processedEventRepository.insertIfAbsent("consumer-a", oldEvent, Instant.now().minus(40, ChronoUnit.DAYS));
+        processedEventRepository.insertIfAbsent("consumer-a", recentEvent, Instant.now());
+
+        processedEventRepository.deleteProcessedBefore(Instant.now().minus(30, ChronoUnit.DAYS));
+
+        assertThat(processedEventRepository.existsByEventIdAndConsumerName(oldEvent, "consumer-a")).isFalse();
+        assertThat(processedEventRepository.existsByEventIdAndConsumerName(recentEvent, "consumer-a")).isTrue();
     }
 }

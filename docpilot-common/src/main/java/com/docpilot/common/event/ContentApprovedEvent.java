@@ -26,6 +26,8 @@ public class ContentApprovedEvent {
     private UUID communicationId;
     private String correlationId;
     private CommunicationType type;
+    /** Email subject; null for social posts. */
+    private String subject;
     private String approvedContent;
     private CommunicationStatus status;
     private Instant approvedAt;

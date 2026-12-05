@@ -49,6 +49,16 @@ public class GlobalExceptionHandler {
         ));
     }
 
+    @ExceptionHandler(com.docpilot.common.domain.NotFoundException.class)
+    public ResponseEntity<Map<String, Object>> handleNotFound(com.docpilot.common.domain.NotFoundException ex) {
+        log.info("Not found: {}", ex.getMessage());
+        return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of(
+                "error", "Not Found",
+                "message", ex.getMessage(),
+                "timestamp", Instant.now()
+        ));
+    }
+
     @ExceptionHandler(IllegalArgumentException.class)
     public ResponseEntity<Map<String, Object>> handleIllegalArgument(IllegalArgumentException ex) {
         log.warn("Bad request: {}", ex.getMessage());

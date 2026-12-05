@@ -56,9 +56,9 @@ public class EmailService {
         }
 
         Communication comm = claimed.get();
-        String content = comm.getEffectiveContent();
-        String subject = parseSubject(content, comm.getDocument().getFilename());
-        String body = parseBody(content);
+        String subject = comm.getSubject() != null && !comm.getSubject().isBlank()
+                ? comm.getSubject() : "DocPilot Notification: " + comm.getDocument().getFilename();
+        String body = comm.getBody();
         try {
             String messageId = protectedCalls.call(circuitBreaker, timeLimiter,
                     () -> emailSenderClient.send(defaultRecipient, subject, body));
@@ -70,33 +70,5 @@ public class EmailService {
             deliveryState.markFailed(communicationId, reason);
             return DeliveryOutcome.FAILED;
         }
-    }
-
-    static String parseSubject(String content, String fallbackFilename) {
-        if (content != null) {
-            for (String line : content.lines().toList()) {
-                String trimmed = line.trim();
-                if (trimmed.startsWith("Subject:")) {
-                    return trimmed.substring("Subject:".length()).trim();
-                }
-            }
-        }
-        return "DocPilot Notification: " + fallbackFilename;
-    }
-
-    static String parseBody(String content) {
-        if (content == null) {
-            return "";
-        }
-        StringBuilder body = new StringBuilder();
-        boolean subjectSkipped = false;
-        for (String line : content.lines().toList()) {
-            if (!subjectSkipped && line.trim().startsWith("Subject:")) {
-                subjectSkipped = true;
-                continue;
-            }
-            body.append(line).append("\n");
-        }
-        return body.toString().trim();
     }
 }

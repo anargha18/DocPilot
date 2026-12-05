@@ -1,6 +1,6 @@
-# Database Schema (as-is)
+# Database Schema
 
-_PostgreSQL 18 + pgvector 0.8. Source of truth: Flyway migrations in `docpilot-common/src/main/resources/db/migration` (V1–V7). Describes the schema as of Phase 2 (2026-11-29). Planned redesign: see the database section of the [architecture review](../review/2026-11-22-architecture-review.md#database-findings-to-be-addressed-in-phase-3)._
+_PostgreSQL 18 + pgvector 0.8. Source of truth: Flyway migrations in `docpilot-common/src/main/resources/db/migration` (V1–V8). Describes the schema after Phase 3 (2026-12-05). Design decisions: [ADR-0007](../adr/0007-separate-lifecycles-rich-domain-model.md)._
 
 ## Entity relationship diagram
 
@@ -8,7 +8,9 @@ _PostgreSQL 18 + pgvector 0.8. Source of truth: Flyway migrations in `docpilot-c
 erDiagram
     documents ||--o| document_analyses : "has (1:1)"
     documents ||--o{ communications : "has (1:N)"
-    documents ||--o{ activity_logs : "audit trail"
+    documents ||--o{ document_chunks : "embedded as (FK, cascade)"
+    documents ||--o{ audit_events : "audit trail (FK, cascade)"
+    communications ||--|{ communication_revisions : "versions (FK, cascade)"
 
     documents {
         uuid id PK
@@ -16,11 +18,12 @@ erDiagram
         varchar storage_key
         varchar content_type
         bigint file_size
-        timestamptz upload_timestamp
-        varchar status "UPLOADED|ANALYZING|ANALYZED|GENERATING|PENDING_APPROVAL|APPROVED|SENT|FAILED"
-        bigint version "optimistic lock (V5)"
-        varchar correlation_id "V6"
-        varchar trace_parent "V6"
+        varchar checksum_sha256 "SHA-256 of the uploaded bytes"
+        varchar status "UPLOADED|PROCESSING|READY|FAILED"
+        text failure_reason
+        bigint version "optimistic lock"
+        varchar correlation_id
+        varchar trace_parent
         timestamptz created_at
         timestamptz updated_at
     }
@@ -30,7 +33,8 @@ erDiagram
         text summary
         text extracted_context
         varchar category
-        jsonb raw_extraction_json
+        jsonb key_facts "array of strings"
+        jsonb raw_extraction_json "full model output"
         timestamptz created_at
         timestamptz updated_at
     }
@@ -38,22 +42,49 @@ erDiagram
         uuid id PK
         uuid document_id FK "ON DELETE CASCADE"
         varchar type "EMAIL|SOCIAL"
-        text generated_content
-        text edited_content
-        varchar status "DRAFT|EDITED|APPROVED|REJECTED|SENDING|SENT|FAILED"
-        int edit_count "V4"
-        boolean edited "V4"
-        bigint version "optimistic lock (V5)"
-        varchar correlation_id "V6"
+        varchar subject "email only"
+        text body
+        varchar status "DRAFT|APPROVED|REJECTED|SENDING|SENT|FAILED"
+        int edit_count "0..1 (CHECK)"
+        timestamptz approved_at
+        timestamptz sent_at
+        varchar destination
+        varchar external_id "provider message/post id"
+        text failure_reason
+        int delivery_attempts
+        bigint version "optimistic lock"
+        varchar correlation_id
         timestamptz created_at
         timestamptz updated_at
     }
-    activity_logs {
+    communication_revisions {
         uuid id PK
+        uuid communication_id FK "ON DELETE CASCADE"
+        int revision_number "UNIQUE per communication"
+        varchar source "GENERATED|USER_EDIT"
+        varchar subject
+        text body
+        timestamptz created_at
+    }
+    audit_events {
+        bigint id PK "identity: stable order"
         uuid document_id FK "ON DELETE CASCADE"
-        varchar action_type
-        timestamptz timestamp
-        text details
+        varchar entity_type "DOCUMENT|COMMUNICATION"
+        uuid entity_id
+        varchar action "CHECK: 10 actions"
+        varchar actor "username or system"
+        text summary
+        jsonb payload
+        varchar correlation_id
+        timestamptz occurred_at
+    }
+    document_chunks {
+        uuid id PK
+        text content
+        jsonb metadata "documentId, chunkIndex, filename"
+        vector embedding "1536 dims, HNSW cosine"
+        uuid document_id FK "GENERATED from metadata, ON DELETE CASCADE"
+        int chunk_index "GENERATED from metadata"
         timestamptz created_at
     }
     outbox_events {
@@ -62,30 +93,55 @@ erDiagram
         varchar aggregate_id
         varchar event_type "= Kafka topic"
         jsonb payload
-        boolean published
-        timestamptz published_at "V7"
-        int attempts "V7"
-        text last_error "V7"
-        varchar correlation_id "V6"
-        varchar trace_parent "V6"
+        timestamptz published_at "NULL = pending"
+        int attempts
+        text last_error
+        varchar correlation_id
+        varchar trace_parent
         timestamptz created_at
     }
     processed_events {
-        uuid id PK
-        varchar event_id "UNIQUE(event_id, consumer_name)"
-        varchar consumer_name
-        varchar payload_hash
+        varchar consumer_name PK
+        varchar event_id PK
         timestamptz processed_at
-    }
-    vector_store {
-        uuid id PK
-        text content
-        json metadata "documentId, filename"
-        vector embedding "1536 dims, HNSW cosine"
     }
 ```
 
-`outbox_events`, `processed_events` and `vector_store` have no foreign keys. `vector_store` links to documents only through `metadata->>'documentId'`.
+`outbox_events` and `processed_events` are infrastructure tables without foreign keys.
+
+## Lifecycles
+
+```mermaid
+stateDiagram-v2
+    state "Document" as D {
+        [*] --> UPLOADED
+        UPLOADED --> PROCESSING
+        PROCESSING --> PROCESSING: redelivery
+        PROCESSING --> READY
+        PROCESSING --> FAILED
+        UPLOADED --> FAILED
+        FAILED --> PROCESSING: retry / DLQ replay
+        READY --> [*]
+    }
+    state "Communication" as C {
+        [*] --> DRAFT: generated (revision 1)
+        DRAFT --> DRAFT: one edit (revision 2)
+        DRAFT --> APPROVED
+        DRAFT --> REJECTED
+        APPROVED --> SENDING
+        FAILED --> SENDING: retry
+        SENDING --> SENT
+        SENDING --> FAILED
+    }
+```
+
+The transitions are enforced by `Document` and `Communication` (`InvalidStateTransitionException`, HTTP 409) and the allowed values by CHECK constraints.
+
+## Database-enforced rules
+- `audit_events` is append-only: trigger `trg_audit_events_append_only` rejects every `UPDATE`.
+- `document_chunks`: `document_id` / `chunk_index` are generated from the metadata Spring AI writes; FK to `documents` and `UNIQUE (document_id, chunk_index)` make orphaned or duplicated chunks impossible.
+- `communications.edit_count BETWEEN 0 AND 1`; `communication_revisions (communication_id, revision_number)` unique.
+- `processed_events` primary key `(consumer_name, event_id)`; claims use `INSERT ... ON CONFLICT DO NOTHING`.
 
 ## Migrations
 
@@ -97,17 +153,22 @@ erDiagram
 | V4 | `communications.edit_count`, `communications.edited` |
 | V5 | `version` columns for optimistic locking on `documents`, `communications` |
 | V6 | `correlation_id` / `trace_parent` columns + indexes |
-| V7 | Outbox relay bookkeeping (`published_at`, `attempts`, `last_error`), partial indexes for pending / published rows; `SENDING` communication status |
+| V7 | Outbox relay bookkeeping (`published_at`, `attempts`, `last_error`), partial indexes; `SENDING` communication status |
+| V8 | Phase 3 redesign: separate lifecycles, `checksum_sha256`/`failure_reason`, `key_facts`, structured communications + `communication_revisions`, `audit_events` (replaces `activity_logs`), `document_chunks` (replaces `vector_store`), composite key for `processed_events`, outbox `published` flag dropped. Existing rows are converted. |
 
 ## Indexes
-- `documents(status)`, `documents(upload_timestamp DESC)`, `documents(correlation_id)`
-- `document_analyses(document_id)` (redundant with its UNIQUE constraint)
-- `communications(document_id)`, `communications(document_id, type)`, `communications(status)`, `communications(correlation_id)`
-- `activity_logs(document_id, timestamp)`
-- `outbox_events(created_at) WHERE published = false` (relay), `outbox_events(published_at) WHERE published = true` (retention cleanup), `outbox_events(aggregate_type, aggregate_id)`, `outbox_events(correlation_id)`
-- `processed_events(consumer_name, event_id)` (redundant with its UNIQUE constraint)
-- `vector_store` HNSW on `embedding vector_cosine_ops`
+- `documents(status)`, `documents(created_at DESC)`, `documents(correlation_id)`
+- `communications(document_id, type)`, `communications(status)`, `communications(correlation_id)`
+- `audit_events(document_id, id)`, `audit_events(entity_type, entity_id, id)`
+- `document_chunks` HNSW on `embedding vector_cosine_ops`; unique `(document_id, chunk_index)` also serves lookups by document
+- `outbox_events(created_at) WHERE published_at IS NULL` (relay), `outbox_events(published_at) WHERE published_at IS NOT NULL` (retention), `outbox_events(aggregate_type, aggregate_id)`, `outbox_events(correlation_id)`
+- `processed_events(processed_at)` (retention purge)
+
+## Retention
+- Published outbox rows: `docpilot.outbox.retention` (default 7 days).
+- Processed-event markers: `docpilot.idempotency.retention` (default 30 days, longer than Kafka's default 7-day log retention).
 
 ## Rules
 - Never edit an applied migration; add a new `V<n>__*.sql`.
 - Hibernate runs with `ddl-auto: validate`, so entity changes must ship with a migration.
+- Tests run on PostgreSQL only (`PostgresTestDatabase`, fresh database per Spring context); there is no H2 profile.

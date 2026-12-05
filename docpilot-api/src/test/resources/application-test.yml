@@ -1,17 +1,13 @@
+# Database: tests import PostgresTestDatabase (Testcontainers, fresh database per Spring context, Flyway +
+# ddl-auto=validate exactly as in production). There is no H2 fallback (F-26).
 spring:
-  datasource:
-    url: jdbc:h2:mem:testdb;DB_CLOSE_DELAY=-1;MODE=PostgreSQL
-    driver-class-name: org.h2.Driver
-    username: sa
-    password:
   jpa:
-    database-platform: org.hibernate.dialect.H2Dialect
     hibernate:
-      ddl-auto: create-drop
+      ddl-auto: validate
+  flyway:
+    enabled: true
   kafka:
     bootstrap-servers: localhost:9092
-  flyway:
-    enabled: false
   ai:
     openai:
       api-key: test-key

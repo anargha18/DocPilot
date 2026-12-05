@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # End-to-end smoke test against a running stack (docker compose up -d --build).
-# Walks the main flow: login -> upload -> async analysis -> generate email + social drafts -> approve -> delivery.
+# Walks the main flow: login -> upload -> async analysis -> generate email + social drafts -> one edit -> approve
+# -> delivery -> audit trail. Documents (UPLOADED -> PROCESSING -> READY) and communications
+# (DRAFT -> APPROVED -> SENDING -> SENT | FAILED) have separate lifecycles since Phase 3.
 # Requires: curl, python3. Usage: scripts/smoke-test.sh [API_BASE_URL]
 set -euo pipefail
 
@@ -56,15 +58,30 @@ DOC_ID=$(curl -s -X POST "$API/api/documents" -H "Authorization: Bearer $TOKEN" 
 [[ -n "$DOC_ID" && "$DOC_ID" != "null" ]] && ok "document uploaded ($DOC_ID)" || { bad "upload failed"; exit 1; }
 
 step "Asynchronous analysis (outbox -> Kafka -> worker)"
-if S=$(wait_for "$API/api/documents/$DOC_ID" status ANALYZED 90); then ok "document ANALYZED"; else bad "document status $S"; exit 1; fi
+if S=$(wait_for "$API/api/documents/$DOC_ID" status READY 90); then ok "document READY"; else bad "document status $S"; exit 1; fi
+CODE=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $TOKEN" "$API/api/documents/00000000-0000-0000-0000-000000000000")
+[[ "$CODE" == "404" ]] && ok "unknown document returns 404" || bad "unknown document returned $CODE"
 
 step "Generate drafts"
-EMAIL_ID=$(curl -s -X POST "$API/api/documents/$DOC_ID/communications" -H "Authorization: Bearer $TOKEN" \
-  -H "Content-Type: application/json" -d '{"type":"EMAIL"}' | json id)
+EMAIL_JSON=$(curl -s -X POST "$API/api/documents/$DOC_ID/communications" -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" -d '{"type":"EMAIL"}')
+EMAIL_ID=$(echo "$EMAIL_JSON" | json id)
 [[ "$EMAIL_ID" != "null" ]] && ok "email draft $EMAIL_ID" || bad "email draft not created"
+[[ "$(echo "$EMAIL_JSON" | json subject)" != "null" ]] && ok "email subject stored separately" || bad "email has no subject"
 SOCIAL_ID=$(curl -s -X POST "$API/api/documents/$DOC_ID/communications" -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" -d '{"type":"SOCIAL"}' | json id)
 [[ "$SOCIAL_ID" != "null" ]] && ok "social draft $SOCIAL_ID" || bad "social draft not created"
+
+step "Single edit"
+S=$(curl -s -X PATCH "$API/api/communications/$EMAIL_ID" -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" -d '{"subject":"Smoke test subject","body":"Edited by the smoke test."}' | json editCount)
+[[ "$S" == "1" ]] && ok "first edit accepted" || bad "first edit returned editCount=$S"
+CODE=$(curl -s -o /dev/null -w '%{http_code}' -X PATCH "$API/api/communications/$EMAIL_ID" -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" -d '{"body":"second edit"}')
+[[ "$CODE" == "409" ]] && ok "second edit rejected (409)" || bad "second edit returned $CODE"
+REVS=$(curl -s -H "Authorization: Bearer $TOKEN" "$API/api/communications/$EMAIL_ID/revisions" \
+  | python3 -c 'import sys, json; print(",".join(r["source"] for r in json.load(sys.stdin)))')
+[[ "$REVS" == "GENERATED,USER_EDIT" ]] && ok "revisions GENERATED,USER_EDIT" || bad "revisions are $REVS"
 
 step "Approve both"
 for C in "$EMAIL_ID" "$SOCIAL_ID"; do
@@ -81,12 +98,15 @@ else
   echo "  [INFO] email status is $EMAIL_STATUS (expected while Compose has no SMTP server, finding F-20)"
 fi
 
+S=$(curl -s -H "Authorization: Bearer $TOKEN" "$API/api/documents/$DOC_ID" | json status)
+[[ "$S" == "READY" ]] && ok "document still READY (separate lifecycle)" || bad "document status changed to $S"
+
 step "Audit trail"
 ACTIONS=$(curl -s -H "Authorization: Bearer $TOKEN" "$API/api/documents/$DOC_ID/activities" \
-  | python3 -c 'import sys, json; print(" -> ".join(a["actionType"] for a in json.load(sys.stdin)))')
+  | python3 -c 'import sys, json; print(" -> ".join(a["action"] + "(" + a["actor"] + ")" for a in json.load(sys.stdin)))')
 echo "  $ACTIONS"
-[[ "$ACTIONS" == *DOCUMENT_UPLOADED*DOCUMENT_ANALYZED*CONTENT_GENERATED*CONTENT_APPROVED* ]] \
-  && ok "audit trail contains the full lifecycle" || bad "audit trail incomplete"
+[[ "$ACTIONS" == *DOCUMENT_UPLOADED\(user\)*DOCUMENT_ANALYZED\(system\)*COMMUNICATION_GENERATED*COMMUNICATION_EDITED\(user\)*COMMUNICATION_APPROVED\(user\)* ]] \
+  && ok "audit trail contains the full lifecycle with actors" || bad "audit trail incomplete"
 
 rm -rf "$TMP"
 echo

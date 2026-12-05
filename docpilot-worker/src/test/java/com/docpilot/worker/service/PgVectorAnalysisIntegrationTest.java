@@ -1,30 +1,33 @@
 package com.docpilot.worker.service;
 
+import com.docpilot.common.repository.DocumentRepository;
 import com.docpilot.common.service.DocumentEmbeddingService;
-import com.docpilot.common.ai.MockEmbeddingModel;
+import com.docpilot.common.testsupport.DomainFixtures;
+import com.docpilot.worker.support.WorkerTestcontainers;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.ai.document.Document;
-import org.springframework.ai.vectorstore.SearchRequest;
-import org.springframework.ai.vectorstore.VectorStore;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.context.annotation.Import;
-import com.docpilot.worker.support.WorkerTestcontainers;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+/**
+ * Spring AI PgVectorStore against the real {@code document_chunks} table (migration V8): schema validation on,
+ * chunks owned by a document (FK + cascade), one row per (document, chunk_index).
+ */
 @SpringBootTest(properties = {
-        "spring.jpa.hibernate.ddl-auto=none",
-        "spring.flyway.enabled=true",
         "spring.ai.vectorstore.type=pgvector",
         "spring.ai.vectorstore.pgvector.initialize-schema=false",
-        "spring.ai.vectorstore.pgvector.schema-validation=false",
+        "spring.ai.vectorstore.pgvector.schema-validation=true",
         "docpilot.ai.mock=true",
         "docpilot.dummy-consumer.enabled=false",
         "docpilot.analysis-consumer.enabled=false",
@@ -33,63 +36,82 @@ import static org.assertj.core.api.Assertions.assertThat;
 @Import(WorkerTestcontainers.class)
 class PgVectorAnalysisIntegrationTest {
 
+    private static final String CONTENT = """
+            DocPilot is an event-driven AI platform built with Spring Boot, Apache Kafka,
+            PostgreSQL with pgvector for semantic retrieval, Redis for rate limiting, and S3 for object storage.
+            The system analyzes uploaded organizational documents and auto-generates ready-to-send communications.
+            The RAG pipeline retrieves relevant document chunks based on vector cosine similarity stored in PostgreSQL.
+            """;
+
     @Autowired
     private DocumentEmbeddingService documentEmbeddingService;
 
     @Autowired
-    private VectorStore vectorStore;
+    private DocumentRepository documentRepository;
 
     @Autowired
     private JdbcTemplate jdbcTemplate;
 
-    @Test
-    @DisplayName("DOD: Document content is chunked and embedded into pgvector, and similarity search returns relevant chunks")
-    void shouldChunkEmbedIntoPgVectorAndPerformSimilaritySearch() {
-        UUID docId = UUID.randomUUID();
-        String filename = "docpilot-architecture.txt";
-        String content = """
-                DocPilot is an event-driven AI platform built with Spring Boot 3, Apache Kafka,
-                PostgreSQL with pgvector for semantic retrieval, Redis for rate limiting, and MinIO for object storage.
-                The system analyzes uploaded organizational documents and auto-generates ready-to-send communications.
-                The RAG pipeline retrieves relevant document chunks based on vector cosine similarity stored in PostgreSQL.
-                """;
+    private UUID newDocument() {
+        return documentRepository.save(DomainFixtures.uploadedDocument("docpilot-architecture.txt")).getId();
+    }
 
-        // 1. Chunk and embed into pgvector
-        List<Document> chunks = documentEmbeddingService.replaceChunks(docId, filename, content);
+    private int chunkCount(UUID documentId) {
+        Integer count = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM document_chunks WHERE document_id = ?",
+                Integer.class, documentId);
+        return count != null ? count : 0;
+    }
+
+    @Test
+    @DisplayName("Content is chunked and embedded into document_chunks, and similarity search returns relevant chunks")
+    void shouldChunkEmbedIntoPgVectorAndPerformSimilaritySearch() {
+        UUID docId = newDocument();
+
+        List<Document> chunks = documentEmbeddingService.replaceChunks(docId, "docpilot-architecture.txt", CONTENT);
         assertThat(chunks).isNotEmpty();
 
-        // 2. Verify rows in PostgreSQL vector_store table
-        Integer count = jdbcTemplate.queryForObject(
-                "SELECT COUNT(*) FROM vector_store WHERE metadata->>'documentId' = ?",
-                Integer.class,
-                docId.toString()
-        );
-        assertThat(count).isNotNull();
-        assertThat(count).isGreaterThanOrEqualTo(1);
-
-        // Verify the embedding vector exists and is not null
         List<Map<String, Object>> rows = jdbcTemplate.queryForList(
-                "SELECT id, content, metadata, embedding IS NOT NULL as has_vector FROM vector_store WHERE metadata->>'documentId' = ?",
-                docId.toString()
-        );
-        assertThat(rows).isNotEmpty();
+                "SELECT chunk_index, content, embedding IS NOT NULL AS has_vector FROM document_chunks "
+                        + "WHERE document_id = ? ORDER BY chunk_index", docId);
+        assertThat(rows).hasSize(chunks.size());
+        assertThat(rows.get(0).get("chunk_index")).isEqualTo(0);
         assertThat(rows.get(0).get("has_vector")).isEqualTo(true);
         assertThat((String) rows.get(0).get("content")).contains("DocPilot");
 
-        // 3. Perform basic similarity search against pgvector
         String query = "event-driven AI platform with Kafka and pgvector";
         List<Document> searchResults = documentEmbeddingService.similaritySearch(query, 3);
-
         assertThat(searchResults).isNotEmpty();
-        Document topResult = searchResults.get(0);
-        assertThat(topResult.getText()).isNotBlank();
-        assertThat(topResult.getMetadata()).containsKey("documentId");
+        assertThat(searchResults.get(0).getMetadata()).containsKey("documentId");
 
-        // 4. Perform filtered similarity search tagged by documentId
         List<Document> docFilteredResults = documentEmbeddingService.similaritySearchByDocument(docId, query, 3);
-        assertThat(docFilteredResults).isNotEmpty();
-        for (Document d : docFilteredResults) {
-            assertThat(d.getMetadata().get("documentId")).isEqualTo(docId.toString());
-        }
+        assertThat(docFilteredResults).isNotEmpty()
+                .allSatisfy(d -> assertThat(d.getMetadata().get("documentId")).isEqualTo(docId.toString()));
+    }
+
+    @Test
+    @DisplayName("F-06: re-processing replaces a document's chunks instead of duplicating them")
+    void replaceChunksIsIdempotentPerDocument() {
+        UUID docId = newDocument();
+
+        documentEmbeddingService.replaceChunks(docId, "a.txt", CONTENT);
+        int first = chunkCount(docId);
+        documentEmbeddingService.replaceChunks(docId, "a.txt", CONTENT);
+
+        assertThat(chunkCount(docId)).isEqualTo(first).isPositive();
+    }
+
+    @Test
+    @DisplayName("Chunks must belong to an existing document and are deleted with it")
+    void chunksAreOwnedByTheirDocument() {
+        assertThatThrownBy(() -> documentEmbeddingService.replaceChunks(UUID.randomUUID(), "orphan.txt", CONTENT))
+                .isInstanceOf(DataIntegrityViolationException.class);
+
+        UUID docId = newDocument();
+        documentEmbeddingService.replaceChunks(docId, "a.txt", CONTENT);
+        assertThat(chunkCount(docId)).isPositive();
+
+        documentRepository.deleteById(docId);
+
+        assertThat(chunkCount(docId)).isZero();
     }
 }

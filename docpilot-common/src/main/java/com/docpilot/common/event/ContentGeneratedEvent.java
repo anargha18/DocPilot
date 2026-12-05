@@ -26,6 +26,8 @@ public class ContentGeneratedEvent {
     private UUID communicationId;
     private String correlationId;
     private CommunicationType type;
+    /** Email subject; null for social posts. */
+    private String subject;
     private String generatedContent;
     private CommunicationStatus status;
     private Instant generatedAt;

@@ -1,5 +1,7 @@
 package com.docpilot.api.controller;
 
+import com.docpilot.common.testsupport.PostgresTestDatabase;
+import org.springframework.context.annotation.Import;
 import com.docpilot.common.dto.DlqMessageDto;
 import com.docpilot.common.service.DlqManagementService;
 import org.junit.jupiter.api.DisplayName;
@@ -28,6 +30,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @SpringBootTest
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
+@Import(PostgresTestDatabase.class)
 @WithMockUser(username = "admin", roles = {"ADMIN"})
 class AdminDlqControllerTest {
 

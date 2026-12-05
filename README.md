@@ -61,8 +61,8 @@ DocPilot was designed to showcase production-grade backend engineering and distr
                                          |   +------------------------------------+
                                          |   |  PostgreSQL 18 + pgvector (:5432)  |
                                          |   |  - documents      - communications |
-                                         |   |  - outbox_events  - vector_store   |
-                                         |   |  - activity_logs  - processed_evts |
+                                         |   |  - outbox_events  - document_chunks|
+                                         |   |  - audit_events   - processed_evts |
                                          |   +------------------------------------+
                                          |                  ^
                       Outbox Relay Poller|                  |
@@ -255,7 +255,7 @@ The document is stored in S3 object storage, an event `document.uploaded` is emi
 curl -s -H "Authorization: Bearer $TOKEN" http://localhost:8080/api/documents/$DOC_ID | jq .
 ```
 
-Status transitions to **`ANALYZED`**, displaying extracted context, category, and summary.
+Status transitions to **`READY`**, displaying extracted context, category, and summary.
 
 ### 4. Generate AI Communication Content (Email or Social Media)
 

@@ -1,10 +1,11 @@
 package com.docpilot.api.controller;
 
 import com.docpilot.api.dto.CommunicationResponse;
+import com.docpilot.api.dto.CommunicationRevisionResponse;
 import com.docpilot.api.dto.CreateCommunicationRequest;
 import com.docpilot.api.dto.EditCommunicationRequest;
 import com.docpilot.common.domain.Communication;
-import com.docpilot.common.repository.CommunicationRepository;
+import com.docpilot.common.service.CommunicationQueryService;
 import com.docpilot.common.service.CommunicationReviewService;
 import com.docpilot.common.service.ContentGenerationService;
 import io.swagger.v3.oas.annotations.Operation;
@@ -39,7 +40,7 @@ public class CommunicationController {
 
     private final ContentGenerationService contentGenerationService;
     private final CommunicationReviewService communicationReviewService;
-    private final CommunicationRepository communicationRepository;
+    private final CommunicationQueryService communicationQueryService;
 
     @Operation(
             summary = "Generate AI communication content",
@@ -54,11 +55,19 @@ public class CommunicationController {
             ),
             @ApiResponse(
                     responseCode = "400",
-                    description = "Invalid request payload or document not found"
+                    description = "Invalid request payload"
+            ),
+            @ApiResponse(
+                    responseCode = "404",
+                    description = "Document not found"
             ),
             @ApiResponse(
                     responseCode = "409",
-                    description = "Document is not in ANALYZED state"
+                    description = "Document is not READY (analysis not finished)"
+            ),
+            @ApiResponse(
+                    responseCode = "502",
+                    description = "AI provider failed; nothing was created, try again"
             ),
             @ApiResponse(
                     responseCode = "401",
@@ -96,6 +105,10 @@ public class CommunicationController {
                     content = @Content(mediaType = "application/json", array = @ArraySchema(schema = @Schema(implementation = CommunicationResponse.class)))
             ),
             @ApiResponse(
+                    responseCode = "404",
+                    description = "Document not found"
+            ),
+            @ApiResponse(
                     responseCode = "401",
                     description = "Unauthorized"
             )
@@ -104,18 +117,14 @@ public class CommunicationController {
     public ResponseEntity<List<CommunicationResponse>> getCommunicationsForDocument(
             @Parameter(description = "Document UUID", required = true)
             @PathVariable("id") UUID documentId) {
-
-        List<Communication> communications = communicationRepository.findByDocumentId(documentId);
-        List<CommunicationResponse> responses = communications.stream()
+        return ResponseEntity.ok(communicationQueryService.listForDocument(documentId).stream()
                 .map(CommunicationResponse::from)
-                .toList();
-
-        return ResponseEntity.ok(responses);
+                .toList());
     }
 
     @Operation(
             summary = "Get communication by ID",
-            description = "Retrieves communication details, generated and edited content, edit counts, and execution status.",
+            description = "Retrieves the communication's current subject/body, review status and delivery facts.",
             security = @SecurityRequirement(name = "BearerAuth")
     )
     @ApiResponses(value = {
@@ -138,10 +147,32 @@ public class CommunicationController {
             @Parameter(description = "Communication UUID", required = true)
             @PathVariable("id") UUID id) {
 
-        Communication comm = communicationRepository.findById(id)
-                .orElseThrow(() -> new IllegalArgumentException("Communication not found: " + id));
+        return ResponseEntity.ok(CommunicationResponse.from(communicationQueryService.get(id)));
+    }
 
-        return ResponseEntity.ok(CommunicationResponse.from(comm));
+    @Operation(
+            summary = "List revisions of a communication",
+            description = "Revision 1 is the generated text, revision 2 the user's single edit (if any).",
+            security = @SecurityRequirement(name = "BearerAuth")
+    )
+    @ApiResponses(value = {
+            @ApiResponse(
+                    responseCode = "200",
+                    description = "Revisions in order",
+                    content = @Content(mediaType = "application/json", array = @ArraySchema(schema = @Schema(implementation = CommunicationRevisionResponse.class)))
+            ),
+            @ApiResponse(
+                    responseCode = "404",
+                    description = "Communication not found"
+            )
+    })
+    @GetMapping({"/api/communications/{id}/revisions", "/api/v1/communications/{id}/revisions"})
+    public ResponseEntity<List<CommunicationRevisionResponse>> getRevisions(
+            @Parameter(description = "Communication UUID", required = true)
+            @PathVariable("id") UUID id) {
+        return ResponseEntity.ok(communicationQueryService.revisions(id).stream()
+                .map(CommunicationRevisionResponse::from)
+                .toList());
     }
 
     @Operation(
@@ -164,6 +195,10 @@ public class CommunicationController {
                     description = "Already edited once or communication not in DRAFT status"
             ),
             @ApiResponse(
+                    responseCode = "404",
+                    description = "Communication not found"
+            ),
+            @ApiResponse(
                     responseCode = "401",
                     description = "Unauthorized"
             )
@@ -175,8 +210,9 @@ public class CommunicationController {
             @RequestBody(required = false) EditCommunicationRequest request) {
 
         log.info("Received request to edit communication [{}]", id);
-        String content = request != null ? request.getEffectiveContent() : null;
-        Communication comm = communicationReviewService.editCommunication(id, content);
+        String subject = request != null ? request.getSubject() : null;
+        String body = request != null ? request.getBody() : null;
+        Communication comm = communicationReviewService.editCommunication(id, subject, body);
 
         return ResponseEntity.ok(CommunicationResponse.from(comm));
     }
@@ -194,7 +230,7 @@ public class CommunicationController {
             ),
             @ApiResponse(
                     responseCode = "409",
-                    description = "Communication is already approved or not in DRAFT/EDITED status"
+                    description = "Communication is already approved or not in DRAFT status"
             ),
             @ApiResponse(
                     responseCode = "401",
@@ -225,7 +261,7 @@ public class CommunicationController {
             ),
             @ApiResponse(
                     responseCode = "409",
-                    description = "Communication is not in DRAFT or EDITED status"
+                    description = "Communication is not in DRAFT status"
             ),
             @ApiResponse(
                     responseCode = "401",

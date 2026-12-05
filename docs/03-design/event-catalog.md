@@ -1,6 +1,6 @@
 # Event Catalog (as-is)
 
-_Describes the code as of Phase 2 (2026-11-29). The target event flow is planned for Phase 4 (see [ADR-0001](../adr/0001-modular-monolith-plus-worker.md)). Delivery guarantees are explained in [06-reliability](../06-reliability/README.md)._
+_Describes the code as of Phase 3 (2026-12-05). The target event flow is planned for Phase 4 (see [ADR-0001](../adr/0001-modular-monolith-plus-worker.md)). Delivery guarantees are explained in [06-reliability](../06-reliability/README.md)._
 
 All events are JSON strings written with `OutboxWriter` inside the business transaction and published by `OutboxRelay` (runs in the API and the worker; rows are claimed with `SKIP LOCKED`). The topic name equals `outbox_events.event_type`; the record key is `outbox_events.aggregate_id`, so all events for one document/communication land on the same partition (ordering per aggregate).
 Each main topic has a `<topic>.dlq` twin created at startup (3 partitions, replication factor 1 by default).
@@ -31,12 +31,14 @@ Each main topic has a `<topic>.dlq` twin created at startup (3 partitions, repli
 
 | Event class | Fields |
 |---|---|
-| `DocumentUploadedEvent` | `eventId`, `documentId`, `filename`, `storageKey`, `contentType`, `fileSize`, `uploadTimestamp`, `correlationId` |
+| `DocumentUploadedEvent` | `eventId`, `documentId`, `filename`, `storageKey`, `contentType`, `fileSize`, `uploadTimestamp` (= document `created_at`), `correlationId` |
 | `DocumentAnalyzedEvent` | `eventId`, `documentId`, `correlationId`, `summary`, `category`, `extractedContext`, `keyFacts[]`, `analyzedAt` |
-| `ContentGeneratedEvent` | `eventId`, `documentId`, `communicationId`, `correlationId`, `type`, `generatedContent`, `status`, `generatedAt` |
-| `ContentApprovedEvent` | `eventId`, `documentId`, `communicationId`, `correlationId`, `type`, `approvedContent`, `status`, `approvedAt` |
+| `ContentGeneratedEvent` | `eventId`, `documentId`, `communicationId`, `correlationId`, `type`, `subject` (email only, Phase 3), `generatedContent` (= body), `status`, `generatedAt` |
+| `ContentApprovedEvent` | `eventId`, `documentId`, `communicationId`, `correlationId`, `type`, `subject` (email only, Phase 3), `approvedContent` (= body), `status`, `approvedAt` |
 | `CommunicationSentEvent` | `eventId`, `documentId`, `communicationId`, `correlationId`, `type`, `status`, `destination`, `externalId`, `sentAt` |
 | `CommunicationFailedEvent` | `eventId`, `documentId`, `communicationId`, `correlationId`, `type`, `status`, `reason`, `failedAt` |
+
+Phase 3 changes are additive (new `subject` field), so `X-Schema-Version` stays `1`. Consumers read the communication from the database when delivering; the payload text is informational.
 
 ## Retry and DLQ behaviour
 - Consumer errors are retried by Spring Kafka `DefaultErrorHandler` with exponential backoff (`docpilot.kafka.retry.*`, default 3 attempts), then published to `<topic>.dlq` by `DeadLetterPublishingRecoverer`.

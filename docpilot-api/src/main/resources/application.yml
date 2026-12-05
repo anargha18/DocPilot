@@ -37,7 +37,7 @@ spring:
     vectorstore:
       type: pgvector
       pgvector:
-        table-name: vector_store
+        table-name: document_chunks
         schema-name: public
         dimensions: 1536
         distance-type: COSINE_DISTANCE
