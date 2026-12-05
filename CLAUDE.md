@@ -13,8 +13,12 @@
 - End-to-end check: `docker compose up -d --build --wait && scripts/smoke-test.sh`
 - Long unattended test runs on macOS: prefix with `caffeinate -i` (idle sleep stalls Testcontainers runs)
 
+## Layout
+- `apps/api` (REST + SSE, the only Flyway owner), `apps/worker` (Kafka consumers); libraries in `libs/` (domain, observability, persistence = repositories + migrations, messaging = events/outbox/idempotency, ai, storage). Rules are enforced by `apps/*/src/test/**/ArchitectureTest.java`.
+- Run one module's tests: `./gradlew :apps:worker:test`, `./gradlew :libs:messaging:test`.
+
 ## Conventions
-- Never edit applied Flyway migrations; add `V<n>__*.sql`.
+- Never edit applied Flyway migrations; add `V<n>__*.sql` in `libs/persistence/src/main/resources/db/migration`.
 - No test hooks or failure injection in production code; inject failures from tests (spies/stubs).
 - Events only through `OutboxWriter` inside a transaction. Never call a `@Transactional` method on `this`; use `TransactionTemplate` or another bean.
 - No in-process retries inside Kafka consumers (the Kafka error handler retries); see docs/06-reliability.

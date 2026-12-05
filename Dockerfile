@@ -1,32 +1,31 @@
-# Multi-stage Dockerfile for DocPilot services (docpilot-api, docpilot-worker)
-ARG APP_MODULE=docpilot-api
+# Multi-stage Dockerfile for the DocPilot deployables. APP selects the module: api | worker (apps/<APP>).
+ARG APP=api
 
 FROM eclipse-temurin:25.0.5.1_2-jdk-alpine-3.24 AS builder
 WORKDIR /workspace
 
-# Install build dependencies
 RUN apk add --no-cache bash
 
-# Copy gradle wrapper and configurations for dependency caching
-COPY gradlew settings.gradle build.gradle ./
+# Gradle wrapper and build scripts first so the dependency download is cached
+COPY gradlew settings.gradle build.gradle gradle.properties* ./
 COPY gradle ./gradle
-COPY docpilot-common/build.gradle ./docpilot-common/
-COPY docpilot-api/build.gradle ./docpilot-api/
-COPY docpilot-worker/build.gradle ./docpilot-worker/
+COPY libs/domain/build.gradle ./libs/domain/
+COPY libs/observability/build.gradle ./libs/observability/
+COPY libs/persistence/build.gradle ./libs/persistence/
+COPY libs/messaging/build.gradle ./libs/messaging/
+COPY libs/ai/build.gradle ./libs/ai/
+COPY libs/storage/build.gradle ./libs/storage/
+COPY apps/api/build.gradle ./apps/api/
+COPY apps/worker/build.gradle ./apps/worker/
 
-# Pre-fetch dependencies
-RUN ./gradlew dependencies --no-daemon || true
+ARG APP=api
+RUN ./gradlew :apps:${APP}:dependencies --no-daemon > /dev/null || true
 
-# Copy all source files
-COPY docpilot-common/src ./docpilot-common/src
-COPY docpilot-api/src ./docpilot-api/src
-COPY docpilot-worker/src ./docpilot-worker/src
+COPY libs ./libs
+COPY apps ./apps
 
-# Build the requested module's bootJar
-ARG APP_MODULE=docpilot-api
-RUN ./gradlew :${APP_MODULE}:bootJar --no-daemon -x test
+RUN ./gradlew :apps:${APP}:bootJar --no-daemon -x test
 
-# Runtime base stage (small Alpine JRE footprint)
 FROM eclipse-temurin:25.0.5.1_2-jre-alpine-3.24 AS runtime
 RUN apk add --no-cache curl \
     && addgroup -S docpilot && adduser -S docpilot -G docpilot \
@@ -35,8 +34,8 @@ RUN apk add --no-cache curl \
 
 WORKDIR /app
 
-ARG APP_MODULE=docpilot-api
-COPY --from=builder --chown=docpilot:docpilot /workspace/${APP_MODULE}/build/libs/${APP_MODULE}-*.jar /app/app.jar
+ARG APP=api
+COPY --from=builder --chown=docpilot:docpilot /workspace/apps/${APP}/build/libs/docpilot-${APP}.jar /app/app.jar
 
 USER docpilot
 

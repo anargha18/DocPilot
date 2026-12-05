@@ -47,17 +47,17 @@ build:
 	./gradlew build
 
 build-images:
-	docker build -t docpilot-api:latest --build-arg APP_MODULE=docpilot-api .
-	docker build -t docpilot-worker:latest --build-arg APP_MODULE=docpilot-worker .
+	docker build -t docpilot-api:latest --build-arg APP=api .
+	docker build -t docpilot-worker:latest --build-arg APP=worker .
 
 test:
 	./gradlew test
 
 run-api:
-	./gradlew :docpilot-api:bootRun --args='--spring.profiles.active=local'
+	./gradlew :apps:api:bootRun --args='--spring.profiles.active=local'
 
 run-worker:
-	./gradlew :docpilot-worker:bootRun --args='--spring.profiles.active=local'
+	./gradlew :apps:worker:bootRun --args='--spring.profiles.active=local'
 
 k8s-apply:
 	kubectl apply -k k8s/

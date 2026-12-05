@@ -11,7 +11,14 @@ plugins {
 
 rootProject.name = 'docpilot'
 
-include 'docpilot-common'
-include 'docpilot-api'
-include 'docpilot-worker'
+// Two deployables (ADR-0001) on top of libraries with one-way dependencies:
+// domain <- persistence <- messaging; observability, ai and storage have no internal dependencies.
+include 'libs:domain'
+include 'libs:observability'
+include 'libs:persistence'
+include 'libs:messaging'
+include 'libs:ai'
+include 'libs:storage'
+include 'apps:api'
+include 'apps:worker'
 

@@ -18,7 +18,7 @@ Status column: ✅ fixed · ⏳ open (planned phase in brackets).
 | F-02 | Delivery services write an outbox row **and** send directly to Kafka → every `communication.sent/failed` event is published twice. | `EmailService/SocialMediaService.emitOutboxAndKafka` | ✅ Phase 2 (outbox only; `OutboxWriter` requires a transaction) |
 | F-03 | Filename containing "fail"/"dlq" forced a DLQ in production; other test hooks in prod code (static `FORCE_FAILURE`, magic prompt strings, `X-Force-Failure`, always-on `DummyDlqConsumer`). | API + worker | ✅ Phase 0 |
 | F-04 | MinIO unavailable at startup → silent in-memory storage fallback in the API heap; worker cannot read it; lost on restart. Availability never re-checked. | `MinioStorageService` | ✅ Phase 2 (`S3StorageService`, no fallback, health indicator; ADR-0006) |
-| F-05 | LLM generation runs synchronously inside the HTTP request (with retries), contradicting the async architecture. | `POST /documents/{id}/communications` | ⏳ [4] |
+| F-05 | LLM generation runs synchronously inside the HTTP request (with retries), contradicting the async architecture. | `POST /documents/{id}/communications` | ✅ Phase 4 (202 + `communication.requested`; worker generates; SSE progress; ADR-0008) |
 | F-06 | One DB transaction wraps MinIO download, Tika, embedding API and LLM call (connection-pool exhaustion). Re-processing appends duplicate vector chunks; old chunks never removed. | `DocumentAnalysisService.analyzeAndPersist` | ✅ Phase 2 (external calls outside transactions; chunks replaced per document) |
 | F-07 | Idempotency is check-then-act across separate transactions → duplicate side effects (e.g. duplicate email) on crash or concurrency. | `IdempotentConsumerService` + consumers | ✅ Phase 2 (claim inside the business transaction; delivery state machine) |
 | F-08 | Outbox relay: no `FOR UPDATE SKIP LOCKED` (multi-replica duplicates), synchronous `send().get()` per row inside a DB transaction, published rows never purged. Worker relay config is dead (no `@EnableScheduling` in worker). | `OutboxRelay` | ✅ Phase 2 (SKIP LOCKED, async batch, retention cleanup, runs in API and worker) |
@@ -31,12 +31,12 @@ Status column: ✅ fixed · ⏳ open (planned phase in brackets).
 
 | ID | Finding | Status |
 |---|---|---|
-| F-13 | `docpilot-common` is a catch-all (domain, business services, AI, Kafka, outbox, storage): API ships OpenAI/pgvector, worker ships Spring MVC. | ⏳ [4] |
-| F-14 | Shared database with Flyway run by both apps; no single schema owner. | ⏳ [4] |
+| F-13 | `docpilot-common` is a catch-all (domain, business services, AI, Kafka, outbox, storage): API ships OpenAI/pgvector, worker ships Spring MVC. | ✅ Phase 4 (`libs/domain|observability|persistence|messaging|ai|storage`, `apps/api|worker`; API has no AI dependency; ArchUnit rules) |
+| F-14 | Shared database with Flyway run by both apps; no single schema owner. | ✅ Phase 4 (only the API runs Flyway; worker validates and starts after the API) |
 | F-15 | Anemic domain model; state transitions are scattered `if` chains. | ✅ Phase 3 (entities own their state machines; no public setters; ADR-0007) |
-| F-16 | Copy-paste: Email/Social services ~90% identical; three consumers repeat header parsing/idempotency. | ⏳ [4] (Phase 3 removed `CommunicationExecutionService`; Email/Social now differ only in the provider call) |
-| F-17 | Hand-written tracing (`DocPilotTracer`, 276 lines) with duplicated `if (tracer != null)` code paths in every service; Micrometer Observation already provides this. | ⏳ [4] |
-| F-18 | Inline fully qualified class names; controller uses repository directly; not-found → 400 (`IllegalArgumentException`); duplicate routes `/api` + `/api/v1` + aliases; no pagination. | Partly ✅ Phase 3 (not-found → 404; controllers use services, not repositories); routes/pagination ⏳ [4] |
+| F-16 | Copy-paste: Email/Social services ~90% identical; three consumers repeat header parsing/idempotency. | ✅ Phase 4 (`InboundEvent` for all consumers; `DeliveryService` + `DeliveryChannel`) |
+| F-17 | Hand-written tracing (`DocPilotTracer`, 276 lines) with duplicated `if (tracer != null)` code paths in every service; Micrometer Observation already provides this. | ✅ Phase 4 (Micrometer Observation; trace continued across the outbox; `DocPilotTracer` and `documents.trace_parent` removed) |
+| F-18 | Inline fully qualified class names; controller uses repository directly; not-found → 400 (`IllegalArgumentException`); duplicate routes `/api` + `/api/v1` + aliases; no pagination. | ✅ Phase 3 (404, no repositories in controllers) + Phase 4 (`/api/v1` only, pagination, no inline FQCNs) |
 | F-19 | AI: whole document sent to LLM (context overflow); no prompt-injection delimiters; email subject parsed from free text; RAG only over the same, already-summarized document; prompts unversioned; no evals or token/cost tracking; social truncation can split emoji. | ⏳ [7] |
 | F-20 | No SMTP server in Compose → email delivery always fails in Docker. X client is a stub that fabricates IDs. | ⏳ [7] |
 | F-21 | Config: unpinned images (`latest`); k8s single replica, no HPA/Ingress, plain-text secrets in git. | Partly ✅ Phase 1 (infra images pinned); rest ⏳ [8] |

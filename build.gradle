@@ -12,7 +12,8 @@ allprojects {
     }
 }
 
-subprojects {
+// Leaf projects only: ':apps' and ':libs' are plain directories
+configure(subprojects.findAll { it.childProjects.isEmpty() }) {
     apply plugin: 'java'
     apply plugin: 'io.spring.dependency-management'
 

@@ -109,7 +109,7 @@ services:
       context: .
       dockerfile: Dockerfile
       args:
-        APP_MODULE: docpilot-api
+        APP: api
     image: docpilot-api:latest
     container_name: docpilot-api
     restart: unless-stopped
@@ -127,7 +127,7 @@ services:
       DOCPILOT_STORAGE_ACCESS_KEY: docpilot
       DOCPILOT_STORAGE_SECRET_KEY: docpilot_storage_secret
       DOCPILOT_STORAGE_BUCKET: docpilot-documents
-      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318/v1/traces
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
       DOCPILOT_AI_MOCK: "true"
       DOCPILOT_DEFAULT_USER_USERNAME: user
       DOCPILOT_DEFAULT_USER_PASSWORD: password
@@ -154,7 +154,7 @@ services:
       context: .
       dockerfile: Dockerfile
       args:
-        APP_MODULE: docpilot-worker
+        APP: worker
     image: docpilot-worker:latest
     container_name: docpilot-worker
     restart: unless-stopped
@@ -170,7 +170,7 @@ services:
       DOCPILOT_STORAGE_ACCESS_KEY: docpilot
       DOCPILOT_STORAGE_SECRET_KEY: docpilot_storage_secret
       DOCPILOT_STORAGE_BUCKET: docpilot-documents
-      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318/v1/traces
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
       DOCPILOT_AI_MOCK: "true"
     depends_on:
       postgres:

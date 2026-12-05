@@ -7,8 +7,8 @@
 
 | | |
 |---|---|
-| **Last completed phase** | Phase 3 — Domain + database redesign (2026-12-05) |
-| **Next phase** | Phase 4 — Async generation + SSE, module restructure, Micrometer Observation. **Waiting for owner approval.** |
+| **Last completed phase** | Phase 4 — Async generation + SSE, module restructure, Micrometer Observation (2026-12-05; not committed yet, waiting for owner review) |
+| **Next phase** | Phase 5 — Security (users table, JWT access + refresh, ownership checks, rate limiting, upload validation, CORS, secrets). **Waiting for owner approval.** |
 | **Open owner decision** | None |
 | **Branch** | `redesign` (one commit per phase; `main` untouched) |
 | **Findings list** | [review/2026-11-22-architecture-review.md](review/2026-11-22-architecture-review.md) (IDs `F-xx`, referenced below) |
@@ -23,6 +23,7 @@
 | LLM provider | Stay on OpenAI (through Spring AI) | [ADR-0004](adr/0004-llm-provider-openai.md) |
 | Spring Boot 4 | Upgrade **early** (Phase 1, before the redesign) | [ADR-0005](adr/0005-upgrade-spring-boot-4-early.md) |
 | Object storage (F-28) | AWS SDK v2 S3 client; RustFS locally (option 1) | [ADR-0006](adr/0006-object-storage-s3-api.md) |
+| Phase 4 design (2026-12-05) | Async generation (202) + SSE, ADR-0001 topic names, library modules + ArchUnit, API-only Flyway, Micrometer Observation (owner approved the phase; details chosen in the phase) | [ADR-0008](adr/0008-async-generation-sse-modules-observation.md) |
 | Phase 3 design (2026-12-05) | Separate document/communication lifecycles, rich domain model, schema V8 (owner approved the phase; details chosen in the phase) | [ADR-0007](adr/0007-separate-lifecycles-rich-domain-model.md) |
 
 ## Phase plan
@@ -33,8 +34,8 @@
 | 1 | Platform upgrade: Java 25 LTS, Spring Boot 4.2, Spring AI 2.1, Jackson 3, Gradle 9.9, Kafka 4.4 / Postgres 18 images, pinned image tags; hermetic tests (F-27) | ✅ Done 2026-11-29 |
 | 2 | Critical correctness fixes F-01, F-02, F-04, F-06–F-10, F-12; S3 storage (F-28); Spring Framework 7 retry; end-to-end smoke test | ✅ Done 2026-11-29 |
 | 3 | Domain + database redesign (separate document/communication state machines, rich domain model, new tables, migrations V8+); move remaining H2 tests to Postgres (F-26) | ✅ Done 2026-12-05 |
-| 4 | Async content generation + Server-Sent Events, module restructure (`apps/`, `libs/`), replace hand-written tracing with Micrometer Observation | ⏳ Next (needs approval) |
-| 5 | Security: `users` table, JWT access + refresh, ownership checks, rate limiting wired in, upload validation, CORS, secrets out of git | Pending |
+| 4 | Async content generation + Server-Sent Events, module restructure (`apps/`, `libs/`), replace hand-written tracing with Micrometer Observation | ✅ Done 2026-12-05 (uncommitted) |
+| 5 | Security: `users` table, JWT access + refresh, ownership checks, rate limiting wired in, upload validation, CORS, secrets out of git | ⏳ Next (needs approval) |
 | 6 | Frontend: React + Vite app in `web/` | Pending |
 | 7 | AI: structured outputs, prompt versioning, large-document handling, citations, evaluation harness; Mailpit in Compose; X client real or labelled simulator | Pending |
 | 8 | CI (GitHub Actions), Helm/Kustomize overlays, KEDA autoscaling on Kafka lag | Pending |
@@ -218,12 +219,50 @@ Commit on branch `redesign` (after Phase 2 `b6cc9dd`). Owner approved the phase 
   - `scripts/smoke-test.sh` → **16 passed, 0 failed**. Social post SENT; email FAILED after 3 attempts (no SMTP server in Compose, F-20, expected).
   - Re-run `docker compose up -d --build --wait && scripts/smoke-test.sh` when the network allows, to cover the image build too.
 
+### 2026-12-05 — Phase 4: async generation + SSE, modules, Micrometer Observation
+Owner approved the phase ("start phase 4"). Design: [ADR-0008](adr/0008-async-generation-sse-modules-observation.md). Architecture: [02-architecture/current-architecture.md](02-architecture/current-architecture.md). Events: [03-design/event-catalog.md](03-design/event-catalog.md).
+
+**Asynchronous generation (F-05)**
+- `POST /api/v1/documents/{id}/communications` → 202 + `REQUESTED` + `communication.requested` (outbox). New worker `CommunicationGenerationConsumer` + `ContentGenerationService` (moved from common): `REQUESTED → GENERATING` (short TX) → RAG + LLM (no TX) → `DRAFT` + revision 1 + `communication.generated` (TX with idempotency claim).
+- Failure → `GENERATION_FAILED` + `communication.generation-failed` per attempt, rethrown for Kafka retry/DLQ; `POST /api/v1/communications/{id}/retry` afterwards. `RetryHelper` and `AiGenerationException` deleted (last in-process retry, F-09).
+- Domain: `Communication.request/startGeneration/completeGeneration/markGenerationFailed/retryGeneration`; statuses `REQUESTED`, `GENERATING`, `GENERATION_FAILED`.
+- Migration **V9**: nullable `body` guarded by CHECK, `tone`, `target_platform`, `generation_attempts`, `COMMUNICATION_REQUESTED` audit action, `documents.trace_parent` dropped, unpublished outbox rows moved to renamed topics.
+
+**Server-Sent Events**
+- `GET /api/v1/documents/{id}/events`: `snapshot` then one event per status change, heartbeat 15 s (`DocumentEventStream`). `PipelineEventListener` consumes the status topics with a per-instance group (random suffix, latest offset) and forwards ids/type/status/reason only. `docpilot.sse.kafka.enabled=false` keeps it from connecting in tests.
+- Error responses always set `Content-Type: application/json` (otherwise a 404 for an SSE client failed to render).
+
+**Events (ADR-0001 names)**: `document.analysis-failed` (new), `communication.requested` (new), `communication.generated` (was `content.generated`), `communication.generation-failed` (new), `communication.approved` (was `content.approved`), `communication.delivered` (was `communication.sent`), `communication.failed`. Classes renamed accordingly; all implement `DomainEvent`; consumers use `InboundEvent` (F-16).
+
+**Delivery (F-16)**: `DeliveryService` + `DeliveryChannel` (`EmailDeliveryChannel`, `SocialDeliveryChannel`) replace `EmailService` / `SocialMediaService`.
+
+**API (F-18)**: routes only under `/api/v1` (auth, admin and aliases included); `GET /api/v1/documents` paginated (`page`, `size` ≤ 100); remaining inline FQCNs removed.
+
+**Observability (F-17)**
+- `DocPilotTracer` deleted. `PipelineObservations` (stages, provider calls; same metric names), Spring Kafka template/listener observation, Spring AI's built-in observations.
+- `TraceContext`: `OutboxWriter` stores the current `traceparent`; `OutboxRelay` publishes inside a span continuing it. Delivery executor wrapped with context propagation. `@Scheduled` runs not observed (`ObservationPredicate`). Dashboard queries updated (error tag, `gen_ai` metrics).
+- **Bug found (pre-existing since Phase 1):** `OTEL_EXPORTER_OTLP_ENDPOINT` is the collector base URL; Compose and k8s set `.../v1/traces`, so the exporter posted to `/v1/traces/v1/traces` (404) and no span ever reached Jaeger. Fixed in Compose, k8s and both `application.yml`.
+
+**Modules (F-13) and schema owner (F-14)**
+- `docpilot-common` split into `libs/domain`, `libs/observability`, `libs/persistence` (repositories, audit trail, migrations), `libs/messaging` (events, outbox, idempotency, Kafka config, DLQ tools, lag monitor), `libs/ai`, `libs/storage`; apps moved to `apps/api`, `apps/worker`. API has no Spring AI dependency. Test fixtures moved with their modules (`DomainFixtures`, `PostgresTestDatabase` + `PostgresIntegrationTest`, `S3TestContainer`).
+- ArchUnit `ArchitectureTest` in both apps (framework-free domain, no public entity setters, libraries never depend on apps, only messaging touches `KafkaTemplate`, no repositories in controllers/consumers, no AI in the API).
+- Worker `spring.flyway.enabled: false` (test profiles enable it). Dockerfile/Compose/Makefile: `APP=api|worker`, jars `docpilot-api.jar` / `docpilot-worker.jar`.
+
+**Tests**: new `CommunicationRequestIntegrationTest` (202, 404/409/400, retry, SSE), `CommunicationGenerationIntegrationTest` (worker, embedded Kafka: grounded email/social, AI failure → `GENERATION_FAILED` after retries), `ContentGenerationServiceTest` (rewritten), `DeliveryServiceTest`, `TracePropagationIntegrationTest`, `ObservabilityPipelineTest` (rewritten), domain async-lifecycle tests, `ArchitectureTest` ×2. Tests that redeliver the same record now send a copy (`KafkaTestRecords.copyOf`): Kafka seals headers after a send and the producer observation adds trace headers.
+
+#### Test results (Phase 4)
+- Full suite after `./gradlew clean`: **186 / 186 passing** (domain 32, observability 6, persistence 10, messaging 18, storage 5, api 54, worker 61), `BUILD SUCCESSFUL in 2m 32s`.
+- End-to-end on the Compose stack (`docker compose up -d --build --wait`, images built this time, so the Phase 3 build path is covered too): Flyway (API only) applied V9 to the existing Phase 3 database; the worker logged no Flyway activity. `scripts/smoke-test.sh` → **22 passed, 0 failed** (async generation, single edit + 409, pagination, SSE stream with requested/generated/approved/delivered/failed events, audit trail with actors). Email FAILED as expected (no SMTP in Compose, F-20).
+- Jaeger: one trace runs from `http post /api/v1/communications/{id}/approve` (API) through `outbox publish communication.approved` (worker relay), the Kafka send, `stage delivery`, `x_api post_tweet`, `outbox publish communication.delivered`, to the API's SSE consumer. After filtering scheduled runs: 53 worker traces in 3 minutes (≈360 before), no export errors.
+
 ## Notes for the next session
 - Local default JDK is 17; Gradle auto-provisions JDK 25 through the foojay toolchain resolver. The Gradle daemon itself still runs on JDK 17 (fine for Gradle 9.9).
 - All tests run on PostgreSQL. Spring tests in api/worker must `@Import(PostgresTestDatabase.class)` (or `WorkerTestcontainers`); there is no datasource in the test profiles, so a missing import fails fast.
 - Tests are hermetic (only Docker is needed). Long unattended runs: `caffeinate -i ./gradlew test --continue`.
 - End-to-end check: `docker compose up -d --build --wait && scripts/smoke-test.sh`.
-- Phase 4 candidates: API test contexts still try to reach Kafka at startup (consider `spring.kafka.admin.auto-create=false` in test profiles); `REQUESTED/GENERATING` communication states arrive with async generation; `documents.trace_parent` goes away with Micrometer Observation; Email/Social services and the three consumers still share boilerplate (F-16).
+- Phase 5 notes: browsers' `EventSource` cannot send the JWT header; the frontend needs a fetch-based SSE client or a short-lived stream token. SSE subscriptions are per API instance (in memory); every instance receives every status event. API test contexts still try to reach Kafka at startup (consider `spring.kafka.admin.auto-create=false` in test profiles).
+- Before deploying Phase 4 over an existing Kafka: drain/replay the old DLQ topics (`content.approved.dlq`, ...); replays target topic names nothing consumes any more.
+- Flyway's on/off condition is evaluated before `DynamicPropertyRegistrar` beans run: enable it in the test profile or `@SpringBootTest(properties=...)`, not in a registrar.
 - Spring Data derived queries on `Communication` must use `Document_Id` (e.g. `findByDocument_IdAndType`) because `Communication.getDocumentId()` exists.
 - The root `build.gradle` change removing `id 'java'` from the root `plugins {}` block was already in the working tree before Phase 0 (owner's change) and was kept.
 - `gradle.properties` is untracked (owner's file); left untouched.

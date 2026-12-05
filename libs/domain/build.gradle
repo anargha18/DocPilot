@@ -1,0 +1,12 @@
+plugins {
+    id 'java-library'
+    id 'java-test-fixtures'
+}
+
+// Entities and their state machines. JPA annotations only: no Spring, no Kafka, no repositories.
+dependencies {
+    api 'jakarta.persistence:jakarta.persistence-api'
+    implementation 'org.hibernate.orm:hibernate-core'
+
+    testFixturesImplementation 'org.springframework:spring-test'
+}

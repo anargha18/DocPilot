@@ -1,6 +1,6 @@
 # ADR-0001: Modular monolith API + async worker
 
-- **Status:** Accepted (2026-11-29)
+- **Status:** Accepted (2026-11-29); implemented in Phase 4, see [ADR-0008](0008-async-generation-sse-modules-observation.md) (adds `libs/observability`)
 - **Deciders:** project owner
 
 ## Context

@@ -58,13 +58,13 @@ Sending an email or a post cannot be rolled back, so delivery uses a status guar
 stateDiagram-v2
     APPROVED --> SENDING: claimForSending (tx, @Version)
     FAILED --> SENDING: Kafka retry
-    SENDING --> SENT: markSent (tx + outbox communication.sent)
+    SENDING --> SENT: markSent (tx + outbox communication.delivered)
     SENDING --> FAILED: markFailed (tx + outbox communication.failed)
 ```
 
 | Situation | Result |
 |---|---|
-| Duplicate `content.approved` after success | Status is `SENT` → skipped, nothing sent. |
+| Duplicate `communication.approved` after success | Status is `SENT` → skipped, nothing sent. |
 | Two consumers claim at the same time | One gets an optimistic-lock conflict → skipped. |
 | Provider error | `FAILED`, consumer throws → Kafka retries, which may move `FAILED → SENDING` again. |
 | Worker crashes between the send and `markSent` | Status stays `SENDING`; redelivery skips it with a warning. Deliberately **at-most-once** for external effects: an operator decides instead of risking a double send. |
@@ -75,17 +75,19 @@ Exactly **one** layer retries any given call (F-09):
 
 | Call | Retried by | Notes |
 |---|---|---|
-| Anything inside a Kafka consumer (download, embeddings, LLM analysis, SMTP, X API) | Kafka `DefaultErrorHandler`: exponential backoff, 3 attempts, then `<topic>.dlq` | No in-process retry inside consumers. |
+| Anything inside a Kafka consumer (download, embeddings, LLM analysis and generation, SMTP, X API) | Kafka `DefaultErrorHandler`: exponential backoff, 3 attempts, then `<topic>.dlq` | No in-process retry inside consumers. |
 | SMTP / X API | (same) plus Resilience4j circuit breaker and time limiter per channel | Each attempt is a single call; the time limiter (5 s) cancels it via `Future.cancel(true)`. |
 | Object storage | AWS SDK standard retry strategy | |
-| AI generation in the API (synchronous request) | `RetryHelper` (Spring Framework 7 core retry) | No outer retry exists on this path. |
 
-DLQ messages can be inspected and replayed with the admin API (`/api/admin/dlq/*`); replay deletes the matching `processed_events` rows so the consumer processes them again.
+DLQ messages can be inspected and replayed with the admin API (`/api/v1/admin/dlq/*`); replay deletes the matching `processed_events` rows so the consumer processes them again.
+
+Since Phase 4 the LLM generation runs in the worker as well (F-05), so `RetryHelper` (the only in-process retry) was deleted.
 
 ## 5. Failure modes
 
 | Failure | Behaviour |
 |---|---|
+| LLM down during generation | Each attempt records `GENERATION_FAILED` + `communication.generation-failed`; Kafka retries, then DLQ. The document stays `READY`; the user can `POST /communications/{id}/retry`. |
 | Object storage down during upload | HTTP 503, no rows or events written (F-04). |
 | Object storage down during analysis | Consumer retries, then DLQ; document `FAILED` with an audit entry. |
 | Kafka down | Outbox rows accumulate (`attempts`, `last_error` recorded) and are published when Kafka returns. |

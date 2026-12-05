@@ -1,22 +1,23 @@
-# Current Architecture (as-is)
+# Current Architecture
 
-_Describes the code as of Phase 2 (2026-11-29). The target architecture is in [ADR-0001](../adr/0001-modular-monolith-plus-worker.md); known defects reference the [architecture review](../review/2026-11-22-architecture-review.md)._
+_Describes the code as of Phase 4 (2026-12-05). Decisions: [ADR-0001](../adr/0001-modular-monolith-plus-worker.md) (two deployables), [ADR-0007](../adr/0007-separate-lifecycles-rich-domain-model.md) (domain and schema), [ADR-0008](../adr/0008-async-generation-sse-modules-observation.md) (async generation, SSE, modules, observation). Known defects reference the [architecture review](../review/2026-11-22-architecture-review.md)._
 
 ## Containers
 
 ```mermaid
 flowchart LR
-    client[REST client / Swagger UI] -->|REST + JWT| api[docpilot-api :8080]
+    client[REST client / Swagger UI] -->|REST + JWT, SSE| api[docpilot-api :8080]
     api -->|S3 API upload| s3[(S3-compatible storage: RustFS :9000)]
-    api -->|JPA + outbox rows| pg[(PostgreSQL 18 + pgvector :5432)]
+    api -->|JPA, outbox rows, Flyway owner| pg[(PostgreSQL 18 + pgvector :5432)]
     api -->|rate-limit keys, unused| redis[(Redis :6379)]
     api & worker -->|OutboxRelay, SKIP LOCKED| kafka{{Kafka KRaft :9092}}
-    kafka -->|document.uploaded / content.approved| worker[docpilot-worker :8081]
+    kafka -->|uploaded / requested / approved| worker[docpilot-worker :8081]
+    kafka -->|status events, per-instance group| api
     worker --> s3
-    worker --> pg
+    worker -->|JPA, chunks, outbox rows| pg
     worker -->|SMTP| smtp[Email provider]
     worker -->|stub| x[X API]
-    api & worker -->|LLM + embeddings, mock by default| openai[OpenAI]
+    worker -->|LLM + embeddings, mock by default| openai[OpenAI]
     api & worker -->|OTLP traces| jaeger[Jaeger :16686]
     prom[Prometheus :9090] -->|scrape /actuator/prometheus| api & worker
     grafana[Grafana :3000] --> prom
@@ -24,13 +25,32 @@ flowchart LR
 
 ## Gradle modules
 
-| Module | Type | Contents |
-|---|---|---|
-| `docpilot-common` | `java-library` | JPA entities + repositories, Flyway migrations, event classes, Kafka config (topics, error handler, DLQ), `OutboxRelay` (+ retention cleanup), `IdempotentConsumerService`, `RetryHelper` (Spring Framework 7 core retry), Spring AI config + mock models, `DocumentEmbeddingService`, `OutboxWriter`, S3 storage (AWS SDK v2), **business services** `ContentGenerationService`, `CommunicationReviewService`, `CommunicationExecutionService`, `DlqManagementService`, observability (`DocPilotTracer`, metrics, correlation context, Kafka lag monitor) |
-| `docpilot-api` | Spring Boot app | REST controllers, JWT security (in-memory users), `DocumentService` (upload), Redis rate limiter (unused), OpenAPI config, correlation-id filter |
-| `docpilot-worker` | Spring Boot app | Kafka consumers (analysis, email, social), Tika text extraction, AI analysis, `DeliveryStateService` (SENDING/SENT/FAILED state machine), email (SMTP) and X delivery with Resilience4j circuit breaker + time limiter |
+```mermaid
+flowchart BT
+    domain[libs/domain]
+    obs[libs/observability]
+    persistence[libs/persistence] --> domain & obs
+    messaging[libs/messaging] --> persistence
+    ai[libs/ai]
+    storage[libs/storage] --> obs
+    api[apps/api] --> messaging & storage
+    worker[apps/worker] --> messaging & storage & ai
+```
 
-Both apps use `scanBasePackages = "com.docpilot"`, so every bean in `docpilot-common` is created in both processes (including the outbox relay and scheduling). Both run Flyway against the same database (F-14).
+| Module | Package | Contents |
+|---|---|---|
+| `libs/domain` | `com.docpilot.domain` | Entities and state machines (`Document`, `Communication`, `CommunicationRevision`, `DocumentAnalysis`, `AuditEvent`), `EmailContent`, domain exceptions. JPA annotations only. Test fixture `DomainFixtures`. |
+| `libs/observability` | `com.docpilot.observability` | `CorrelationContext`, `DocPilotMetrics` (retries, DLQ, lag), `PipelineObservations` (stage / external-call observations), `TraceContext` (trace across the outbox), observation filter. Brings actuator, OpenTelemetry, Prometheus, JSON logging. |
+| `libs/persistence` | `com.docpilot.persistence` | Repositories, `AuditTrail`, **Flyway migrations** (V1–V9). Test fixtures `PostgresTestDatabase`, `PostgresIntegrationTest`, `NoOpTransactionManager`. |
+| `libs/messaging` | `com.docpilot.messaging` | Event contracts + `KafkaTopics` + `InboundEvent`, `OutboxWriter` / `OutboxRelay` / `OutboxEvent`, `IdempotentConsumerService` / `ProcessedEvent`, Kafka config (topics, error handler, DLQ), DLQ inspect/replay, Kafka lag monitor. |
+| `libs/ai` | `com.docpilot.ai` | Spring AI configuration, mock chat/embedding models, `DocumentEmbeddingService` (pgvector `document_chunks`), `DocumentAnalysisResult`. Only the worker depends on it. |
+| `libs/storage` | `com.docpilot.storage` | `S3StorageService` (AWS SDK v2), properties, health indicator. Test fixture `S3TestContainer`. |
+| `apps/api` | `com.docpilot.api` | REST + SSE controllers, JWT security, use-case services (`DocumentService`, `CommunicationRequestService`, `CommunicationReviewService`, `CommunicationQueryService`), SSE stream (`DocumentEventStream`, `PipelineEventListener`). Runs Flyway. |
+| `apps/worker` | `com.docpilot.worker` | Kafka consumers (analysis, generation, email, social), Tika extraction, AI analysis, `ContentGenerationService`, delivery (`DeliveryService` + `DeliveryChannel` per provider, `DeliveryStateService`, Resilience4j). Flyway disabled. |
+
+Gradle prevents compile-time dependencies against modules that are not declared. ArchUnit tests (`apps/*/…/ArchitectureTest`) add the rules Gradle cannot see: the domain is framework-free, entities have no public setters, libraries never depend on apps, only `libs/messaging` touches `KafkaTemplate` (events go through the outbox), controllers and consumers never use repositories, and the API has no AI code.
+
+The worker can run all consumers in one process or be split into separately scaled deployments with `DOCPILOT_ANALYSIS_CONSUMER_ENABLED`, `DOCPILOT_GENERATION_CONSUMER_ENABLED`, `docpilot.email-consumer.enabled`, `docpilot.social-consumer.enabled`.
 
 ## Main flows
 
@@ -44,55 +64,64 @@ sequenceDiagram
     participant K as Kafka
     participant W as docpilot-worker
     participant L as LLM / embeddings
-    U->>A: POST /api/documents (multipart)
+    U->>A: POST /api/v1/documents (multipart)
     A->>S: PutObject (outside any DB transaction; 503 if storage is down)
-    A->>D: TX: insert document(UPLOADED, checksum), audit_event, outbox(document.uploaded)
+    A->>D: TX: document(UPLOADED, checksum), audit_event, outbox(document.uploaded + traceparent)
     A-->>U: 201 DocumentResponse
     loop every 1 s (API and worker)
-        A->>D: lock unpublished outbox rows (SKIP LOCKED)
-        A->>K: publish document.uploaded (key = documentId)
-        A->>D: mark published
+        A->>D: lock pending outbox rows (SKIP LOCKED)
+        A->>K: publish in a span continuing the stored trace
     end
     K->>W: document.uploaded
     W->>D: TX: status PROCESSING (skip if already READY)
     W->>S: download (no TX)
-    W->>W: Tika extract text
-    W->>L: replace chunks in document_chunks (delete + embed)
-    W->>L: analyze (structured output)
-    W->>D: TX: claim processed_events, document_analyses, status READY, audit_event, outbox(document.analyzed)
+    W->>L: replace chunks in document_chunks, analyze (structured output)
+    W->>D: TX: claim, analysis, READY, audit_event, outbox(document.analyzed)
 ```
+On failure the document becomes `FAILED` and `document.analysis-failed` is emitted; Kafka retries, then dead-letters.
 
-### 2. Generate, edit, approve, deliver
+### 2. Request, generate, edit, approve, deliver
 ```mermaid
 sequenceDiagram
     actor U as User
     participant A as docpilot-api
-    participant L as LLM
     participant D as PostgreSQL
     participant K as Kafka
     participant W as docpilot-worker
-    U->>A: POST /api/documents/{id}/communications {type}
-    A->>D: similarity search (same document)
-    A->>L: generate draft (synchronous with retries, no DB TX; F-05 → Phase 4)
-    A->>D: TX: communication(DRAFT) + revision 1, audit_event, outbox(content.generated)
-    A-->>U: 201 draft
-    U->>A: PATCH /api/communications/{id} (one edit allowed → revision 2)
-    U->>A: POST /api/communications/{id}/approve
-    A->>D: TX: communication APPROVED, audit_event, outbox(content.approved)
-    A->>K: relay publishes content.approved
+    participant L as LLM
+    U->>A: GET /api/v1/documents/{id}/events (SSE, keeps open)
+    U->>A: POST /api/v1/documents/{id}/communications {type}
+    A->>D: TX: communication(REQUESTED), audit_event, outbox(communication.requested)
+    A-->>U: 202 REQUESTED
+    K->>W: communication.requested
+    W->>D: TX: GENERATING
+    W->>L: RAG search + generate (no TX)
+    W->>D: TX: claim, DRAFT + revision 1, audit_event, outbox(communication.generated)
+    K->>A: communication.generated (SSE listener)
+    A-->>U: SSE event communication.generated
+    U->>A: PATCH /api/v1/communications/{id} (one edit → revision 2)
+    U->>A: POST /api/v1/communications/{id}/approve
+    A->>D: TX: APPROVED, audit_event, outbox(communication.approved)
     K->>W: email group and social group both receive it
     W->>D: TX: claim APPROVED/FAILED → SENDING (optimistic lock)
     W->>W: send via SMTP / X (circuit breaker + timeout, no DB TX)
-    W->>D: TX: SENT or FAILED (+ delivery facts), audit_event, outbox(communication.sent/failed)
+    W->>D: TX: SENT or FAILED, audit_event, outbox(communication.delivered / failed)
+    A-->>U: SSE event communication.delivered
 ```
+A generation failure records `GENERATION_FAILED` and `communication.generation-failed` per attempt; Kafka retries, then dead-letters. The user can then call `POST /api/v1/communications/{id}/retry`.
 
-## Lifecycle states (Phase 3, [ADR-0007](../adr/0007-separate-lifecycles-rich-domain-model.md))
+## Lifecycle states ([ADR-0007](../adr/0007-separate-lifecycles-rich-domain-model.md))
 
 - **Document:** `UPLOADED → PROCESSING → READY | FAILED`; `FAILED → PROCESSING` on retry/replay. `READY` is terminal. Communications never change their document.
-- **Communication:** `DRAFT → APPROVED → SENDING → SENT | FAILED`, `FAILED → SENDING` on retry, `DRAFT → REJECTED`. The single user edit keeps `DRAFT` and stores revision 2. Rules live in the `Document` / `Communication` entities.
+- **Communication:** `REQUESTED → GENERATING → DRAFT → APPROVED → SENDING → SENT | FAILED`; `GENERATING ↔ GENERATION_FAILED` (Kafka retries), `GENERATION_FAILED → REQUESTED` (user retry), `FAILED → SENDING` (delivery retry), `DRAFT → REJECTED`. The single user edit keeps `DRAFT` and stores revision 2.
+
+## API
+
+All endpoints are under `/api/v1` (Phase 4 removed the `/api` duplicates and aliases). List endpoints are paginated (`?page=0&size=20`, max 100). Unknown ids return 404, invalid transitions 409. `GET /api/v1/documents/{id}/events` is a Server-Sent Events stream: a `snapshot` event, then one event per status change named after its topic, heartbeats every 15 s. Swagger UI: `/swagger-ui.html`.
 
 ## Cross-cutting
-- **Security:** stateless JWT (HS256), roles `USER`, `ADMIN`; `/api/admin/**` requires `ADMIN`.
-- **Reliability:** see [06-reliability](../06-reliability/README.md): transactional outbox with SKIP LOCKED relay, in-transaction idempotency claims, delivery state machine, single retry layer + DLQ.
-- **Observability:** Logstash JSON logs with `correlationId`/`traceId`, Micrometer + Prometheus, OpenTelemetry → Jaeger, Kafka consumer-lag gauges.
-- **AI:** Spring AI `ChatClient`; `MockChatModel` / `MockEmbeddingModel` replace OpenAI when `docpilot.ai.mock=true` (the default).
+- **Security:** stateless JWT (HS256), roles `USER`, `ADMIN`; `/api/v1/admin/**` requires `ADMIN` (redesign in Phase 5).
+- **Reliability:** see [06-reliability](../06-reliability/README.md): transactional outbox with SKIP LOCKED relay, in-transaction idempotency claims, delivery state machine, single retry layer (Kafka) + DLQ.
+- **Observability:** Micrometer Observation everywhere: HTTP, Kafka producer/consumer, Spring AI (`gen_ai` / vector store), and DocPilot stages (`docpilot.stage.duration`) and provider calls (`docpilot.external.call.duration`). One trace follows a request through the outbox, Kafka and the worker; the relay re-opens the trace stored with the outbox row. Logstash JSON logs with `correlationId` / `traceId`; Prometheus + Grafana; Jaeger via OTLP (`OTEL_EXPORTER_OTLP_ENDPOINT` is the collector base URL).
+- **Schema ownership:** only the API runs Flyway; the worker validates the schema with Hibernate and starts after the API (Compose `depends_on: service_healthy`).
+- **AI:** Spring AI `ChatClient` in the worker; `MockChatModel` / `MockEmbeddingModel` replace OpenAI when `docpilot.ai.mock=true` (the default).

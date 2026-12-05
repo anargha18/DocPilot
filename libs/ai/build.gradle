@@ -1,0 +1,9 @@
+plugins {
+    id 'java-library'
+}
+
+// Spring AI: chat client, embeddings, pgvector store, mock models. Only the worker depends on it.
+dependencies {
+    api 'org.springframework.ai:spring-ai-starter-model-openai'
+    api 'org.springframework.ai:spring-ai-starter-vector-store-pgvector'
+}

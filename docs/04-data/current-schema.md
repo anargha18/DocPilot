@@ -1,6 +1,6 @@
 # Database Schema
 
-_PostgreSQL 18 + pgvector 0.8. Source of truth: Flyway migrations in `docpilot-common/src/main/resources/db/migration` (V1–V8). Describes the schema after Phase 3 (2026-12-05). Design decisions: [ADR-0007](../adr/0007-separate-lifecycles-rich-domain-model.md)._
+_PostgreSQL 18 + pgvector 0.8. Source of truth: Flyway migrations in `libs/persistence/src/main/resources/db/migration` (V1–V9), applied **only by the API** (F-14). Describes the schema after Phase 4 (2026-12-05). Design decisions: [ADR-0007](../adr/0007-separate-lifecycles-rich-domain-model.md), [ADR-0008](../adr/0008-async-generation-sse-modules-observation.md)._
 
 ## Entity relationship diagram
 
@@ -23,7 +23,6 @@ erDiagram
         text failure_reason
         bigint version "optimistic lock"
         varchar correlation_id
-        varchar trace_parent
         timestamptz created_at
         timestamptz updated_at
     }
@@ -43,8 +42,11 @@ erDiagram
         uuid document_id FK "ON DELETE CASCADE"
         varchar type "EMAIL|SOCIAL"
         varchar subject "email only"
-        text body
-        varchar status "DRAFT|APPROVED|REJECTED|SENDING|SENT|FAILED"
+        text body "NULL only while REQUESTED/GENERATING/GENERATION_FAILED"
+        varchar tone
+        varchar target_platform
+        int generation_attempts
+        varchar status "REQUESTED|GENERATING|GENERATION_FAILED|DRAFT|APPROVED|REJECTED|SENDING|SENT|FAILED"
         int edit_count "0..1 (CHECK)"
         timestamptz approved_at
         timestamptz sent_at
@@ -71,7 +73,7 @@ erDiagram
         uuid document_id FK "ON DELETE CASCADE"
         varchar entity_type "DOCUMENT|COMMUNICATION"
         uuid entity_id
-        varchar action "CHECK: 10 actions"
+        varchar action "CHECK: 11 actions"
         varchar actor "username or system"
         text summary
         jsonb payload
@@ -97,7 +99,7 @@ erDiagram
         int attempts
         text last_error
         varchar correlation_id
-        varchar trace_parent
+        varchar trace_parent "W3C context of the producing span"
         timestamptz created_at
     }
     processed_events {
@@ -124,7 +126,13 @@ stateDiagram-v2
         READY --> [*]
     }
     state "Communication" as C {
-        [*] --> DRAFT: generated (revision 1)
+        [*] --> REQUESTED: POST (202)
+        REQUESTED --> GENERATING: worker
+        GENERATING --> GENERATING: redelivery
+        GENERATING --> GENERATION_FAILED
+        GENERATION_FAILED --> GENERATING: Kafka retry
+        GENERATION_FAILED --> REQUESTED: user retry
+        GENERATING --> DRAFT: generated (revision 1)
         DRAFT --> DRAFT: one edit (revision 2)
         DRAFT --> APPROVED
         DRAFT --> REJECTED
@@ -141,6 +149,7 @@ The transitions are enforced by `Document` and `Communication` (`InvalidStateTra
 - `audit_events` is append-only: trigger `trg_audit_events_append_only` rejects every `UPDATE`.
 - `document_chunks`: `document_id` / `chunk_index` are generated from the metadata Spring AI writes; FK to `documents` and `UNIQUE (document_id, chunk_index)` make orphaned or duplicated chunks impossible.
 - `communications.edit_count BETWEEN 0 AND 1`; `communication_revisions (communication_id, revision_number)` unique.
+- `communications.body` may be NULL only while the text is not generated yet (`chk_communication_body`).
 - `processed_events` primary key `(consumer_name, event_id)`; claims use `INSERT ... ON CONFLICT DO NOTHING`.
 
 ## Migrations
@@ -155,6 +164,7 @@ The transitions are enforced by `Document` and `Communication` (`InvalidStateTra
 | V6 | `correlation_id` / `trace_parent` columns + indexes |
 | V7 | Outbox relay bookkeeping (`published_at`, `attempts`, `last_error`), partial indexes; `SENDING` communication status |
 | V8 | Phase 3 redesign: separate lifecycles, `checksum_sha256`/`failure_reason`, `key_facts`, structured communications + `communication_revisions`, `audit_events` (replaces `activity_logs`), `document_chunks` (replaces `vector_store`), composite key for `processed_events`, outbox `published` flag dropped. Existing rows are converted. |
+| V9 | Phase 4: asynchronous generation (`REQUESTED/GENERATING/GENERATION_FAILED`, nullable `body` with CHECK, `tone`, `target_platform`, `generation_attempts`), `COMMUNICATION_REQUESTED` audit action, `documents.trace_parent` dropped (trace context travels with outbox rows), unpublished outbox rows moved to the renamed topics. |
 
 ## Indexes
 - `documents(status)`, `documents(created_at DESC)`, `documents(correlation_id)`
@@ -171,4 +181,4 @@ The transitions are enforced by `Document` and `Communication` (`InvalidStateTra
 ## Rules
 - Never edit an applied migration; add a new `V<n>__*.sql`.
 - Hibernate runs with `ddl-auto: validate`, so entity changes must ship with a migration.
-- Tests run on PostgreSQL only (`PostgresTestDatabase`, fresh database per Spring context); there is no H2 profile.
+- Tests run on PostgreSQL only (`PostgresTestDatabase`, fresh database per Spring context); there is no H2 profile. Test profiles enable Flyway; the worker's production config does not.

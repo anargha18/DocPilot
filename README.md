@@ -70,10 +70,10 @@ DocPilot was designed to showcase production-grade backend engineering and distr
                    +---------------------+------------------+---+
                    |              Apache Kafka (:9092)          |
                    |  Topics:                                   |
-                   |   - document.uploaded  -->  *.dlq          |
-                   |   - content.generated                      |
-                   |   - content.approved   -->  *.dlq          |
-                   |   - communication.sent / failed            |
+                   |   - document.uploaded / analyzed           |
+                   |   - communication.requested / generated    |
+                   |   - communication.approved / delivered     |
+                   |   - *.failed, every topic --> *.dlq        |
                    +---------------------+----------------------+
                                          |
                        Kafka Consumer    | Event-Driven Processing
@@ -102,9 +102,14 @@ DocPilot was designed to showcase production-grade backend engineering and distr
 
 ```text
 DocPilot/
-├── docpilot-common/     # Shared domain entities, DTOs, events, outbox relay, RAG embeddings, S3 storage client
-├── docpilot-api/        # REST controllers, OpenAPI/Swagger UI, JWT security, Redis rate limiter, outbox publisher
-├── docpilot-worker/     # Kafka consumers, Spring AI analysis, RAG pipeline, SMTP & Social delivery with Resilience4j
+├── apps/api/v1/            # REST + Server-Sent Events, JWT security, use cases; the only Flyway/schema owner
+├── apps/worker/         # Kafka consumers: analysis, generation (Spring AI + RAG), SMTP & social delivery
+├── libs/domain/         # Entities and state machines (framework-free)
+├── libs/persistence/    # Repositories, audit trail, Flyway migrations
+├── libs/messaging/      # Event contracts, transactional outbox, idempotent consumers, Kafka/DLQ tooling
+├── libs/ai/             # Spring AI configuration, embeddings (pgvector), mock models
+├── libs/storage/        # S3 API object storage
+├── libs/observability/  # Correlation ids, metrics, Micrometer observations, trace context
 ├── k8s/                 # Production-grade Kubernetes manifests (Kind / Minikube compatible)
 ├── docker/              # Prometheus, Grafana, and Jaeger provisioning configurations
 └── docker-compose.yml   # Full-stack multi-container composition
@@ -123,20 +128,23 @@ When running the application, live OpenAPI 3.0 documentation and the interactive
 
 | Tag | HTTP Method | Path | Access | Description |
 |---|---|---|---|---|
-| **Authentication** | `POST` | `/api/auth/login` | Public | Authenticates credentials and issues signed JWT token |
-| **Authentication** | `GET` | `/api/auth/me` | Authenticated | Retrieves current authenticated user details and roles |
-| **Documents** | `POST` | `/api/documents` | Authenticated | Uploads document to S3 object storage and enqueues Kafka outbox event |
-| **Documents** | `GET` | `/api/documents` | Authenticated | Lists all uploaded documents ordered by timestamp |
-| **Documents** | `GET` | `/api/documents/{id}` | Authenticated | Retrieves document processing status and metadata |
-| **Documents** | `GET` | `/api/documents/{id}/activities` | Authenticated | Chronological audit trail of document lifecycle events |
-| **Communications** | `POST` | `/api/documents/{id}/communications` | Authenticated | Generates AI draft (Email/Social) grounded with RAG |
-| **Communications** | `GET` | `/api/documents/{id}/communications` | Authenticated | Lists all communication drafts for a document |
-| **Communications** | `GET` | `/api/communications/{id}` | Authenticated | Gets communication details and generated/edited text |
-| **Communications** | `PATCH` | `/api/communications/{id}` | Authenticated | Applies single-round user edit (max 280 chars for social) |
-| **Communications** | `POST` | `/api/communications/{id}/approve` | Authenticated | Approves draft and enqueues Kafka outbox event for dispatch |
-| **Communications** | `POST` | `/api/communications/{id}/reject` | Authenticated | Rejects draft communication |
-| **Admin DLQ** | `GET` | `/api/admin/dlq/messages` | `ROLE_ADMIN` | Inspects uncommitted dead letter queue messages |
-| **Admin DLQ** | `POST` | `/api/admin/dlq/replay` | `ROLE_ADMIN` | Replays DLQ messages and resets idempotency records |
+| **Authentication** | `POST` | `/api/v1/auth/login` | Public | Authenticates credentials and issues signed JWT token |
+| **Authentication** | `GET` | `/api/v1/auth/me` | Authenticated | Retrieves current authenticated user details and roles |
+| **Documents** | `POST` | `/api/v1/documents` | Authenticated | Uploads document to S3 object storage and enqueues Kafka outbox event |
+| **Documents** | `GET` | `/api/v1/documents` | Authenticated | Lists documents, newest first, paginated (`page`, `size`) |
+| **Documents** | `GET` | `/api/v1/documents/{id}` | Authenticated | Retrieves document processing status and metadata |
+| **Documents** | `GET` | `/api/v1/documents/{id}/activities` | Authenticated | Chronological audit trail of document lifecycle events |
+| **Documents** | `GET` | `/api/v1/documents/{id}/events` | Authenticated | Server-Sent Events: snapshot + live status changes |
+| **Communications** | `POST` | `/api/v1/documents/{id}/communications` | Authenticated | Requests an AI draft (Email/Social); 202, generated asynchronously by the worker |
+| **Communications** | `POST` | `/api/v1/communications/{id}/retry` | Authenticated | Requests generation again after it failed |
+| **Communications** | `GET` | `/api/v1/communications/{id}/revisions` | Authenticated | Generated text and the single user edit |
+| **Communications** | `GET` | `/api/v1/documents/{id}/communications` | Authenticated | Lists all communication drafts for a document |
+| **Communications** | `GET` | `/api/v1/communications/{id}` | Authenticated | Gets communication details and generated/edited text |
+| **Communications** | `PATCH` | `/api/v1/communications/{id}` | Authenticated | Applies single-round user edit (max 280 chars for social) |
+| **Communications** | `POST` | `/api/v1/communications/{id}/approve` | Authenticated | Approves draft and enqueues Kafka outbox event for dispatch |
+| **Communications** | `POST` | `/api/v1/communications/{id}/reject` | Authenticated | Rejects draft communication |
+| **Admin DLQ** | `GET` | `/api/v1/admin/dlq/messages` | `ROLE_ADMIN` | Inspects uncommitted dead letter queue messages |
+| **Admin DLQ** | `POST` | `/api/v1/admin/dlq/replay` | `ROLE_ADMIN` | Replays DLQ messages and resets idempotency records |
 | **System** | `GET` | `/api/v1/ping` | Public | Lightweight liveness probe |
 | **Actuator** | `GET` | `/actuator/health` | Public | Spring Boot Actuator health probe (Liveness & Readiness) |
 
@@ -198,11 +206,11 @@ If you wish to run the Spring Boot applications directly via Gradle with active 
 make up-infra
 # Or: docker compose up -d postgres kafka kafka-ui redis object-storage jaeger prometheus grafana
 
-# 2. Run docpilot-api in a terminal
-./gradlew :docpilot-api:bootRun
+# 2. Run the API in a terminal (applies the Flyway migrations)
+./gradlew :apps:api:bootRun
 
-# 3. Run docpilot-worker in a second terminal
-./gradlew :docpilot-worker:bootRun
+# 3. Run the worker in a second terminal (after the API is up)
+./gradlew :apps:worker:bootRun
 ```
 
 Both applications will bind to `localhost:8080` and `localhost:8081` using the `local` Spring profile.
@@ -220,7 +228,7 @@ Pre-configured credentials:
 - **Administrator**: `admin` / `password`
 
 ```bash
-TOKEN=$(curl -s -X POST http://localhost:8080/api/auth/login \
+TOKEN=$(curl -s -X POST http://localhost:8080/api/v1/auth/login \
   -H "Content-Type: application/json" \
   -d '{"username": "user", "password": "password"}' | jq -r '.token')
 
@@ -238,7 +246,7 @@ pgvector semantic grounding, and full OpenTelemetry distributed tracing.
 EOF
 
 # Upload document
-DOC_RESPONSE=$(curl -s -X POST http://localhost:8080/api/documents \
+DOC_RESPONSE=$(curl -s -X POST http://localhost:8080/api/v1/documents \
   -H "Authorization: Bearer $TOKEN" \
   -F "file=@product-launch.txt")
 
@@ -252,7 +260,7 @@ The document is stored in S3 object storage, an event `document.uploaded` is emi
 
 ```bash
 # Wait 2 seconds, then query document status
-curl -s -H "Authorization: Bearer $TOKEN" http://localhost:8080/api/documents/$DOC_ID | jq .
+curl -s -H "Authorization: Bearer $TOKEN" http://localhost:8080/api/v1/documents/$DOC_ID | jq .
 ```
 
 Status transitions to **`READY`**, displaying extracted context, category, and summary.
@@ -263,7 +271,7 @@ Select target channel:
 
 ```bash
 # Generate Email draft
-COMM_RESPONSE=$(curl -s -X POST "http://localhost:8080/api/documents/$DOC_ID/communications" \
+COMM_RESPONSE=$(curl -s -X POST "http://localhost:8080/api/v1/documents/$DOC_ID/communications" \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -d '{
@@ -272,8 +280,10 @@ COMM_RESPONSE=$(curl -s -X POST "http://localhost:8080/api/documents/$DOC_ID/com
   }')
 
 COMM_ID=$(echo $COMM_RESPONSE | jq -r '.id')
-echo "Communication Draft ID: $COMM_ID"
-echo $COMM_RESPONSE | jq .
+echo "Communication ID: $COMM_ID (status REQUESTED, HTTP 202)"
+
+# The worker generates the draft; poll until DRAFT (or watch .../documents/$DOC_ID/events with curl -N)
+curl -s -H "Authorization: Bearer $TOKEN" "http://localhost:8080/api/v1/communications/$COMM_ID" | jq '.status, .subject, .body'
 ```
 
 ### 5. Review & Single-Round Edit
@@ -282,10 +292,10 @@ DocPilot enforces strict governance: exactly **one** edit round is permitted:
 
 ```bash
 # Edit draft content
-curl -s -X PATCH "http://localhost:8080/api/communications/$COMM_ID" \
+curl -s -X PATCH "http://localhost:8080/api/v1/communications/$COMM_ID" \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"content": "Subject: DocPilot 1.0 Enterprise Launch\n\nTeam,\nDocPilot 1.0 is live with Kafka and Spring AI support."}' | jq .
+  -d '{"subject": "DocPilot 1.0 Enterprise Launch", "body": "Team,\nDocPilot 1.0 is live with Kafka and Spring AI support."}' | jq .
 ```
 
 ### 6. Approve for Asynchronous Dispatch
@@ -294,18 +304,18 @@ Only approved content can reach execution:
 
 ```bash
 # Approve content
-curl -s -X POST "http://localhost:8080/api/communications/$COMM_ID/approve" \
+curl -s -X POST "http://localhost:8080/api/v1/communications/$COMM_ID/approve" \
   -H "Authorization: Bearer $TOKEN" | jq .
 ```
 
-The transactional outbox publishes `content.approved`, and `docpilot-worker` dispatches the message via SMTP or X API.
+The transactional outbox publishes `communication.approved`, and `docpilot-worker` dispatches the message via SMTP or X API.
 
 ### 7. Audit Activity Trail
 
 View the complete immutable audit trail of actions taken on the document:
 
 ```bash
-curl -s -H "Authorization: Bearer $TOKEN" http://localhost:8080/api/documents/$DOC_ID/activities | jq .
+curl -s -H "Authorization: Bearer $TOKEN" http://localhost:8080/api/v1/documents/$DOC_ID/activities | jq .
 ```
 
 ---
@@ -326,13 +336,11 @@ DocPilot maintains rigorous test coverage spanning unit tests, integration tests
   - `JwtServiceTest`: Token creation, expiration validation, claims parsing, role mapping, secret key hashing fallback.
   - `DistributedRateLimiterTest`: Throttling thresholds, window expiration, fail-open resiliency.
   - `CommunicationReviewServiceTest`: Single-round edit enforcement, draft status checks, 280-char limit for social media, outbox dispatch.
-  - `ContentGenerationServiceTest`: Prompt assembly, RAG chunk retrieval, LLM call, outbox event generation.
-  - `CommunicationExecutionServiceTest`: Rejection of unapproved communications.
+  - `ContentGenerationServiceTest`: Asynchronous generation states, RAG chunk retrieval, LLM call, failure recording, outbox events.
   - `DlqManagementServiceTest`: DLQ consumer inspection, target topic auto-resolution, replay dispatch.
   - `OutboxRelayTest`: Scheduled polling, Kafka producer dispatch, published flag update.
-  - `RetryHelperTest`: Exponential backoff calculation, retry exhaustion, metrics recording.
-  - `EmailServiceTest`: SMTP delivery, circuit breaker fallback, failure state handling.
-  - `SocialMediaServiceTest`: X API delivery, 280-char enforcement, circuit breaker fallback.
+  - `DeliveryServiceTest`: Shared delivery flow for the SMTP and X channels, skip/claim/sent/failed outcomes.
+  - `ArchitectureTest` (API, worker): ArchUnit module and layer rules.
   - `DocumentTextExtractorTest`: Apache Tika text parsing across multiple file types.
 
 - **Infrastructure Integration Tests (Testcontainers)**:
@@ -366,19 +374,19 @@ kubectl get pods -n docpilot -w
 
 ## Dead Letter Queue (DLQ) Management & Replay
 
-When unrecoverable errors occur or retry policies exhaust, messages route to Dead Letter Queues (`document.uploaded.dlq` or `content.approved.dlq`). Administrators can inspect and replay them via the REST API:
+When unrecoverable errors occur or retry policies exhaust, messages route to Dead Letter Queues (`document.uploaded.dlq`, `communication.requested.dlq`, `communication.approved.dlq`, ...). Administrators can inspect and replay them via the REST API:
 
 ```bash
-ADMIN_TOKEN=$(curl -s -X POST http://localhost:8080/api/auth/login \
+ADMIN_TOKEN=$(curl -s -X POST http://localhost:8080/api/v1/auth/login \
   -H "Content-Type: application/json" \
   -d '{"username": "admin", "password": "password"}' | jq -r '.token')
 
 # 1. Inspect uncommitted DLQ messages
-curl -s -X GET "http://localhost:8080/api/admin/dlq/messages?topic=document.uploaded.dlq&max=20" \
+curl -s -X GET "http://localhost:8080/api/v1/admin/dlq/messages?topic=document.uploaded.dlq&max=20" \
   -H "Authorization: Bearer $ADMIN_TOKEN" | jq .
 
 # 2. Replay messages back into the pipeline
-curl -s -X POST "http://localhost:8080/api/admin/dlq/replay" \
+curl -s -X POST "http://localhost:8080/api/v1/admin/dlq/replay" \
   -H "Authorization: Bearer $ADMIN_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{
