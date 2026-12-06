@@ -107,7 +107,7 @@ services:
   # Local SMTP server with a web UI (F-20): the worker's emails are delivered here, never to real inboxes.
   # UI and REST API: http://localhost:8025
   mailpit:
-    image: axllent/mailpit:v1.34.0
+    image: axllent/mailpit:v1.34.1
     container_name: docpilot-mailpit
     restart: unless-stopped
     ports:
