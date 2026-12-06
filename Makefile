@@ -1,4 +1,4 @@
-.PHONY: help env up up-infra up-build down restart logs ps build test build-images run-api run-worker web-install web-dev web-test web-build web-e2e openapi-update evals evals-live check-db k8s-apply k8s-delete clean
+.PHONY: help env up up-infra up-build down restart logs ps build test build-images run-api run-worker web-install web-dev web-test web-build web-e2e openapi-update evals evals-live check-db kind-up kind-down k8s-dev-apply k8s-dev-forward k8s-validate clean
 
 help:
 	@echo "DocPilot Development Commands:"
@@ -24,8 +24,11 @@ help:
 	@echo "  make openapi-update - Accept an API change: refresh web/openapi.json and the generated types"
 	@echo "  make evals        - AI evaluation dataset with the offline mock model (report: libs/ai/build/reports/evals)"
 	@echo "  make evals-live   - The same dataset against OpenAI (needs OPENAI_API_KEY; costs money)"
-	@echo "  make k8s-apply    - Apply Kubernetes manifests (kind/minikube/cluster)"
-	@echo "  make k8s-delete   - Delete Kubernetes resources"
+	@echo "  make kind-up      - Local Kubernetes: kind cluster + Envoy Gateway + KEDA, images, k8s/overlays/dev"
+	@echo "  make kind-down    - Delete the kind cluster"
+	@echo "  make k8s-dev-apply - Re-apply k8s/overlays/dev to the kind cluster (no image build)"
+	@echo "  make k8s-dev-forward - Open the kind deployment on http://localhost:8088"
+	@echo "  make k8s-validate - Render all Kubernetes overlays and validate them against the schemas"
 	@echo "  make clean        - Clean Gradle build artifacts"
 
 env: .env
@@ -93,12 +96,25 @@ openapi-update:
 	./gradlew :apps:api:test --tests '*OpenApiContractTest' -Ddocpilot.openapi.update=true
 	cd web && npm run api:types
 
-k8s-apply:
-	@test -f k8s/secrets.env || { echo "Create k8s/secrets.env from k8s/secrets.env.example first"; exit 1; }
-	kubectl apply -k k8s/
+kind-up:
+	scripts/kind-up.sh
 
-k8s-delete:
-	kubectl delete -k k8s/
+kind-down:
+	kind delete cluster --name docpilot
+
+k8s-dev-apply:
+	@test -f k8s/overlays/dev/secrets.env || { echo "Run make kind-up first (it writes k8s/overlays/dev/secrets.env)"; exit 1; }
+	kubectl --context kind-docpilot apply -k k8s/overlays/dev
+
+# The Gateway's Envoy service is created by Envoy Gateway in its own namespace, labelled with the owning Gateway
+k8s-dev-forward:
+	kubectl --context kind-docpilot -n envoy-gateway-system port-forward \
+	  $$(kubectl --context kind-docpilot -n envoy-gateway-system get service -o name \
+	    -l gateway.envoyproxy.io/owning-gateway-name=docpilot,gateway.envoyproxy.io/owning-gateway-namespace=docpilot) \
+	  8088:80
+
+k8s-validate:
+	scripts/k8s-validate.sh
 
 clean:
 	./gradlew clean

@@ -1,0 +1,46 @@
+# TLS ends at the Gateway; the certificate comes from cert-manager (Gateway API support enabled, ClusterIssuer
+# "letsencrypt"). Plain HTTP only redirects. gatewayClassName: the cluster's Gateway API implementation.
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: docpilot
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt
+spec:
+  gatewayClassName: eg
+  listeners:
+    - name: https
+      protocol: HTTPS
+      port: 443
+      hostname: docpilot.example.com
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - name: docpilot-tls
+      allowedRoutes:
+        namespaces:
+          from: Same
+    - name: http
+      protocol: HTTP
+      port: 80
+      hostname: docpilot.example.com
+      allowedRoutes:
+        namespaces:
+          from: Same
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: docpilot-https-redirect
+spec:
+  parentRefs:
+    - name: docpilot
+      sectionName: http
+  hostnames:
+    - docpilot.example.com
+  rules:
+    - filters:
+        - type: RequestRedirect
+          requestRedirect:
+            scheme: https
+            statusCode: 301

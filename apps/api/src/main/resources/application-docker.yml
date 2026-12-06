@@ -16,3 +16,10 @@ docpilot:
     endpoint: ${DOCPILOT_STORAGE_ENDPOINT:http://object-storage:9000}
     bucket: ${DOCPILOT_STORAGE_BUCKET:docpilot-documents}
 
+
+server:
+  # Behind the web app's nginx (Compose) and the Gateway (Kubernetes) the TCP peer is a proxy. Tomcat's RemoteIpValve
+  # takes the client address, scheme and host from X-Forwarded-For/-Proto/-Host, but only from trusted proxies
+  # (private address ranges by default; override with SERVER_TOMCAT_REMOTEIP_INTERNAL_PROXIES). The per-IP rate limit
+  # then counts real clients, and same-origin requests behind TLS termination stay same-origin (ADR-0012).
+  forward-headers-strategy: native

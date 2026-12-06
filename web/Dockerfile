@@ -16,5 +16,6 @@ COPY nginx/security-headers.conf /etc/nginx/snippets/security-headers.conf
 COPY nginx/default.conf.template /etc/nginx/templates/default.conf.template
 COPY --from=build /web/dist /usr/share/nginx/html
 ENV DOCPILOT_API_UPSTREAM=docpilot-api:8080
-USER nginx
+# The image's nginx user, numeric so Kubernetes can verify runAsNonRoot
+USER 101:101
 EXPOSE 8080

@@ -1,4 +1,25 @@
 # Rendered by the nginx image's entrypoint: only ${DOCPILOT_API_UPSTREAM} is substituted.
+
+# In Kubernetes the Gateway terminates TLS and sends X-Forwarded-Proto: https; keep it instead of this hop's plain
+# http, so the API sees the browser's scheme (same-origin check, ADR-0012). Without an outer proxy: this hop's scheme.
+map $http_x_forwarded_proto $docpilot_forwarded_proto {
+    default $http_x_forwarded_proto;
+    ""      $scheme;
+}
+
+# The API's proxy handling (Tomcat RemoteIpValve) resets the port to the scheme's default (80/443) once a scheme is
+# forwarded, so a non-default port must be forwarded too, or the browser's Origin (http://localhost:4173) no longer
+# matches and same-origin requests fail the CORS check. Keep an outer proxy's value; otherwise use the port in the
+# browser's Host header. No explicit port: the header is left out (empty values are not sent) and the default applies.
+map $http_host $docpilot_host_port {
+    "~:(?<docpilot_port>[0-9]+)$" $docpilot_port;
+    default "";
+}
+map $http_x_forwarded_port $docpilot_forwarded_port {
+    default $http_x_forwarded_port;
+    ""      $docpilot_host_port;
+}
+
 server {
     listen 8080;
     root /usr/share/nginx/html;
@@ -14,7 +35,8 @@ server {
         # POST would then look cross-origin and be rejected by the CORS filter)
         proxy_set_header Host $http_host;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Proto $docpilot_forwarded_proto;
+        proxy_set_header X-Forwarded-Port $docpilot_forwarded_port;
         # Server-Sent Events: pass events through immediately and keep idle streams open (heartbeat every 15 s)
         proxy_buffering off;
         proxy_cache off;

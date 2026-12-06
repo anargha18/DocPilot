@@ -7,9 +7,9 @@
 
 | | |
 |---|---|
-| **Last completed phase** | Phase 7 — AI: structured output, versioned prompts, large documents, citations, evals, `ai_invocations`; Mailpit; X simulator + real client (2026-12-06, `8644bde`). Phase 6 is `2889407`. |
-| **Next phase** | Phase 8 — CI (GitHub Actions), Helm/Kustomize overlays, KEDA autoscaling on Kafka lag. **Waiting for owner approval.** |
-| **Open owner decision** | None |
+| **Last completed phase** | Phase 8 — CI (GitHub Actions), Kustomize base/components/overlays, Gateway API, KEDA on consumer lag, forwarded headers, slimmer images (2026-12-06, **not committed yet**; live kind run still pending, see Phase 8 log). Phase 7 is `8644bde`. |
+| **Next phase** | Phase 9 — Final documentation sync + interview guide. **Waiting for owner approval.** |
+| **Open owner decision** | Commit Phase 8? Run `make kind-up` (needs kind installed) to verify the cluster deployment and KEDA scaling live? |
 | **Branch** | `redesign` (one commit per phase; `main` untouched) |
 | **Findings list** | [review/2026-11-22-architecture-review.md](review/2026-11-22-architecture-review.md) (IDs `F-xx`, referenced below) |
 
@@ -41,8 +41,8 @@
 | 5 | Security: `users` table, JWT access + refresh, ownership checks, rate limiting wired in, upload validation, CORS, secrets out of git | ✅ Done 2026-12-06 (`4d9deca`) |
 | 6 | Frontend: React + Vite app in `web/` | ✅ Done 2026-12-06 (`2889407`) |
 | 7 | AI: structured outputs, prompt versioning, large-document handling, citations, evaluation harness; Mailpit in Compose; X client real or labelled simulator | ✅ Done 2026-12-06 (`8644bde`) |
-| 8 | CI (GitHub Actions), Helm/Kustomize overlays, KEDA autoscaling on Kafka lag | ⏳ Next (needs approval) |
-| 9 | Final documentation sync + interview guide | Pending |
+| 8 | CI (GitHub Actions), Helm/Kustomize overlays, KEDA autoscaling on Kafka lag | ✅ Done 2026-12-06 (uncommitted; kind run pending) |
+| 9 | Final documentation sync + interview guide | ⏳ Next (needs approval) |
 
 ## Session log
 
@@ -354,24 +354,53 @@ Owner approved the phase ("start phase 7"). Before starting, the owner chose to 
 - End-to-end on the rebuilt Compose stack: `scripts/smoke-test.sh` **48 passed, 0 failed**; Playwright flow **1 / 1 passing** (screenshots reviewed: analysis provenance, draft sources, simulated delivery).
 - Not run: `make evals-live` (no OpenAI key here) and posting to the real X API (no credentials); the real X client is covered by mock-server tests and the published OAuth signature example only.
 
+### 2026-12-06 — Phase 8: CI, Kubernetes overlays, Gateway API, KEDA
+Owner approved the phase ("start phase 8"). Design: [ADR-0012](adr/0012-delivery-ci-kustomize-gateway-keda.md). Operations guide: [10-operations/README.md](10-operations/README.md). Findings F-21 and F-22 closed.
+
+**CI (`.github/`)**: `ci.yml` — backend (`./gradlew build`: all tests, ArchUnit, OpenAPI contract, mock evals), web (lint, typecheck, Vitest, build), lint (`scripts/k8s-validate.sh`, actionlint, shellcheck ≥ warning), e2e (builds the three images with the GHA cache, Compose `--wait`, smoke test, Playwright; logs/traces as artifacts on failure), publish (main only: GHCR `sha-<commit>` tags, SBOM + provenance). `codeql.yml` (Java + TypeScript, `security-extended`, build-mode none), `evals-live.yml` (manual, secret `OPENAI_API_KEY`, optional model), `dependabot.yml` (Gradle, npm, Dockerfiles, Compose, Actions). All actions pinned to commit SHAs (versions looked up 2026-12-06).
+
+**Kubernetes (`k8s/`, Kustomize; Helm rejected in ADR-0012)**: `base/` (web, api, worker split into `docpilot-worker-{analysis,generation,delivery}` by the consumer-role flags, HTTPRoute, generated ConfigMap), `components/in-cluster-infra` (Postgres, Kafka, RustFS as StatefulSets with volumes; Redis, Mailpit, Jaeger, Prometheus with pod discovery + RBAC), `components/autoscaling` (KEDA ScaledObjects on each role's consumer-group lag, thresholds 3/5/20, `bootstrapServersFromEnv`; HPAs on CPU for api/web), `overlays/dev` (kind: secretGenerator from `secrets.env`, Envoy Gateway HTTP listener, `:dev` images with `imagePullPolicy: Never`, small requests for a 4 GB Docker VM), `overlays/production` (managed-service endpoints as `example` placeholders, ExternalSecret, HTTPS Gateway with cert-manager + redirect, PDBs, topology spread, min 2 replicas, 6 partitions/max consumers, GHCR images). Gateway API instead of Ingress (ingress-nginx retired March 2026). Hardened pods (numeric non-root users, read-only root FS, no capabilities, RuntimeDefault seccomp, no SA token), startup probes, `preStop` sleep, no `replicas` field under autoscalers, worker init container waits for the API's readiness (schema). `scripts/kind-up.sh` (cluster with pinned node image, Envoy Gateway v1.10.0, KEDA 2.21.1, metrics-server v0.9.1, image build + load, random secrets, apply, wait), `scripts/k8s-validate.sh` (render all overlays, reject `:latest`/untagged images, kubeconform strict with CRD schemas). Makefile: `kind-up`, `kind-down`, `k8s-dev-apply`, `k8s-dev-forward`, `k8s-validate` (replace `k8s-apply`/`k8s-delete`).
+
+**Application changes**
+- API `docker` profile: `server.forward-headers-strategy=native` (Tomcat RemoteIpValve; trusted proxies = private ranges). The per-IP auth limit counts real clients behind nginx/the Gateway, and appended `X-Forwarded-For` entries cannot dodge it.
+- Web nginx: keeps an outer proxy's `X-Forwarded-Proto` and sends `X-Forwarded-Port` (outer value, else the port from `Host`). Found by the Playwright run: with forwarded headers on, the valve reset the port to 80 and every browser POST on :4173 got 403 (the smoke test sends no `Origin` and passed). `worker_processes 2` (the autotune entrypoint script cannot edit a read-only config).
+- Worker: `DOCPILOT_EMAIL_CONSUMER_ENABLED` / `DOCPILOT_SOCIAL_CONSUMER_ENABLED` placeholders (role per Deployment). `KafkaLagMonitor` tracks `docpilot-generation-group` (was missing) instead of the unused `docpilot-api-group`.
+- Logback: in the `docker` profile stdout only (no `logs/` file; required by the read-only root FS).
+- Compose: `DOCPILOT_RATELIMIT_AUTH_LIMIT` passthrough (default 20; CI uses 200 because the smoke test and Playwright share the Docker gateway address).
+
+**Images**: jlink runtime from `jdeps` (+ charsets, zipfs, naming.dns, jcmd) on `alpine:3.24` (62 MB, was 187 MB); Boot jar extracted into layers (dependencies / loader / snapshot / application with the project's own libs); `USER 10001:10001` (JVM) and `USER 101:101` (web); `-XX:+ExitOnOutOfMemoryError`. API 550 → 359 MB, worker 798 → 608 MB; the application layer is ~86 kB. A first version copied only `app.jar` from the application layer and missed the project libraries (`persistence`, `messaging`, …); the API failed at startup on Compose, then fixed (jdeps now also analyses them). Gradle wrapper: `networkTimeout` 120 s, 3 retries (the 10 s timeout failed image builds on a slow link, see notes).
+
+**Other**: Apache-2.0 `LICENSE` (README badge already said so). Docs: ADR-0012, `10-operations/README.md` (ways to run, kind, autoscaling, production checklist, CI, configuration reference, runbooks), README (Kubernetes + CI sections, Makefile table), `07-security` (forwarded client IP, k8s secrets), `status.md`, review F-21/F-22, `docs/README.md`, `CLAUDE.md` commands/layout.
+
+**Tests added**: `ForwardedHeadersIntegrationTest` (real Tomcat on a random port + Redis container): forwarded client address counted, spoofed left-hand entries ignored, forwarded scheme/host same-origin, forwarded port on a non-default port; each with a negative control (403 without the header).
+
+#### Test results (Phase 8)
+- Backend `caffeinate -i ./gradlew cleanTest test :libs:ai:evals --no-build-cache --continue`: **273 / 273 passing**, 0 skipped (domain 45, observability 6, persistence 20, messaging 18, storage 5, ai 25, api 81, worker 73); evals (mock) **115 / 115 checks**. Then one more test added to `ForwardedHeadersIntegrationTest`, class rerun **4 / 4** (total 274).
+- Web `npm run lint && npm run typecheck && npm test`: clean, **46 / 46 passing**.
+- Kubernetes: `scripts/k8s-validate.sh` renders dev (37 objects) and production (21), **58 / 58 valid** (kubeconform strict, Kubernetes + KEDA/Gateway API/External Secrets schemas). nginx config checked with `nginx -t`.
+- Workflows: actionlint clean; shellcheck (warning level) clean on `scripts/*.sh`.
+- End-to-end on Compose with the new images: `scripts/smoke-test.sh` **48 passed, 0 failed** (twice, before and after the nginx port fix); Playwright flow **1 / 1 passing** after the fix (failed before it, see above). Through nginx: same-origin POST → 400 (reaches validation), with forwarded `https` → 400, foreign `Origin` → 403.
+- Image build caveat: during the session Docker containers on this machine could not reach `release-assets.githubusercontent.com` (where services.gradle.org redirects the Gradle distribution), while the host could. The final API/worker images were therefore built from host-built boot jars with the same Dockerfile minus the two Gradle steps (extraction, jdeps, jlink and runtime stages identical); the web image was built with the real Dockerfile. A full `docker compose build` of the JVM images with the final Dockerfile has not completed here; CI's e2e job does it.
+- **Not run:** `make kind-up` (kind is not installed, and downloading the binary was not allowed in this session), so the Gateway, the worker roles on Kubernetes, KEDA scaling, HPAs and the init container are validated against schemas only, not on a live cluster. GitHub has not run the workflows (nothing pushed). `make evals-live` and the real X API as before.
+
 ## Notes for the next session
+- Phase 8 is **not committed**; `gradle.properties` stays untracked (owner's file).
+- To finish verifying Phase 8 on a cluster: install kind, stop Compose (`make down`), `make kind-up`, `make k8s-dev-forward`, smoke test through :8088 (docs/10-operations "Smoke test on kind"), then watch KEDA scale `docpilot-worker-analysis` while uploading several documents (`kubectl -n docpilot get scaledobjects,hpa,pods -w`). Untested assumptions to check there: KEDA resolves `bootstrapServersFromEnv` through `envFrom` (ConfigMap); Envoy Gateway honours the HTTPRoute `RegularExpression` match and `timeouts.request: 0s` for SSE; the Envoy proxy Service labels used by `make k8s-dev-forward`; everything fits ~4 GB.
+- Behind nginx in Compose every local client (smoke test, browser) reaches the API from the Docker gateway address, so they share the per-IP auth limit (20/min; `DOCPILOT_RATELIMIT_AUTH_LIMIT` raises it).
+- Image builds download the Gradle distribution (services.gradle.org redirects to `release-assets.githubusercontent.com`). The wrapper now waits 120 s with 3 retries; if Docker cannot reach that host at all (seen on 2026-12-06 while the host could), build the boot jars on the host or retry later.
+- zsh: `$a:latest` in a shell loop is the `:l` modifier (→ `apiatest`); write `${a}:latest`.
+- Not in Phase 8 (possible follow-ups): NetworkPolicies, Grafana in the k8s overlays, multi-arch images (CI builds amd64 only), AOT cache / CDS for faster worker start, trimming non-Linux native jars (netty QUIC for macOS/Windows) from the worker image.
 - Local default JDK is 17; Gradle auto-provisions JDK 25 through the foojay toolchain resolver. The Gradle daemon itself still runs on JDK 17 (fine for Gradle 9.9).
 - All tests run on PostgreSQL. Spring tests in api/worker must `@Import(PostgresTestDatabase.class)` (or `WorkerTestcontainers`); there is no datasource in the test profiles, so a missing import fails fast.
 - Tests are hermetic (only Docker is needed). Long unattended runs: `caffeinate -i ./gradlew test --continue`.
 - End-to-end check: `docker compose up -d --build --wait && scripts/smoke-test.sh`.
-- Phase 7 is committed (`8644bde`); `gradle.properties` stays untracked (owner's file).
 - Gradle build cache + deleted classes: after deleting main classes, a test that still imported them compiled "successfully" from cached output. Run `./gradlew :<module>:clean ... --no-build-cache` when classes are deleted or moved.
-- Docker image builds download the Gradle distribution whenever a `build.gradle` changes; with a slow network the wrapper's 10 s read timeout can fail the build: retry, or build images one at a time (`docker compose build docpilot-worker`).
-- Phase 8: k8s worker has no SMTP host or X settings yet (defaults: localhost SMTP, X simulator); add them with the overlays. Consider running `make evals-live` as a manual CI job with a secret.
 - Prompt work: copy `prompts/<id>/v1` to `v2`, compare live eval reports, then switch `docpilot.ai.prompts.<id>`.
 - Web app: `cd web && nvm use` (Node 26). Unit tests run in jsdom with Node's fetch: MSW handlers cannot use `request.formData()` for files (read `request.text()`), and Vitest's jsdom bridge renames uploaded files to "blob". MSW 3 uses `onUnhandledFrame` (not `onUnhandledRequest`); the first matching handler wins.
 - API change that the web app sees → `make openapi-update`, then fix TypeScript errors; `OpenApiContractTest` fails until the snapshot is updated. Mark nullable DTO record components with JSpecify `@Nullable`.
-- Behind nginx all browser traffic reaches the API from one IP, so the per-IP auth rate limit (20/min) is shared until Phase 8 trusts `X-Forwarded-For`. Running the Playwright flow and the smoke test back to back can hit it.
-- Phase 8: web app into k8s (Ingress with `/` → web, `/api` → API on one host), CI for `web/` (lint, typecheck, test, build, e2e).
 - Secrets: `.env` (from `scripts/init-env.sh`) is required for Compose, `make run-*` and the `local` profile. Existing Postgres/RustFS volumes keep the passwords they were created with (`docpilot_secret` / `docpilot_storage_secret`): set those in `.env` or `docker compose down -v`. Secrets committed before Phase 5 stay in git history.
 - Test profiles add `classpath:db/testdata` to `spring.flyway.locations` (fixture owner `…0f1` via `afterMigrate.sql`); a new test context that overrides Flyway locations needs it too.
 - API test contexts still try to reach Kafka at startup (consider `spring.kafka.admin.auto-create=false` in test profiles).
-- Phase 8: `X-Forwarded-For` / forwarded headers for the rate limiter's client IP behind the Ingress; external secret store for k8s.
 - Before deploying Phase 4 over an existing Kafka: drain/replay the old DLQ topics (`content.approved.dlq`, ...); replays target topic names nothing consumes any more.
 - Flyway's on/off condition is evaluated before `DynamicPropertyRegistrar` beans run: enable it in the test profile or `@SpringBootTest(properties=...)`, not in a registrar.
 - Spring Data derived queries on `Communication` must use `Document_Id` (e.g. `findByDocument_IdAndType`) because `Communication.getDocumentId()` exists.

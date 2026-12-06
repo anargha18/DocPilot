@@ -154,6 +154,9 @@ services:
       # Plain HTTP on localhost; keep the default (true) behind HTTPS
       DOCPILOT_REFRESH_COOKIE_SECURE: "false"
       DOCPILOT_CORS_ALLOWED_ORIGINS: ${DOCPILOT_CORS_ALLOWED_ORIGINS:-http://localhost:5173}
+      # Auth requests per client IP and minute. Every local client reaches the API from the Docker network's gateway
+      # address, so the smoke test and the Playwright flow share one budget; CI raises it.
+      DOCPILOT_RATELIMIT_AUTH_LIMIT: ${DOCPILOT_RATELIMIT_AUTH_LIMIT:-20}
     depends_on:
       postgres:
         condition: service_healthy

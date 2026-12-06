@@ -116,15 +116,16 @@ docpilot:
       api-secret: ${X_API_SECRET:}
       access-token: ${X_ACCESS_TOKEN:}
       access-token-secret: ${X_ACCESS_TOKEN_SECRET:}
-  # Consumer roles: run all in one process, or split into separately scaled deployments (ADR-0001)
+  # Consumer roles: all in one process (Compose), or one Deployment per role, each scaled on its own consumer lag by
+  # KEDA (Kubernetes: analysis, generation, delivery = email + social; ADR-0001, ADR-0012)
   analysis-consumer:
     enabled: ${DOCPILOT_ANALYSIS_CONSUMER_ENABLED:true}
   generation-consumer:
     enabled: ${DOCPILOT_GENERATION_CONSUMER_ENABLED:true}
   email-consumer:
-    enabled: true
+    enabled: ${DOCPILOT_EMAIL_CONSUMER_ENABLED:true}
   social-consumer:
-    enabled: true
+    enabled: ${DOCPILOT_SOCIAL_CONSUMER_ENABLED:true}
 
 resilience4j:
   circuitbreaker:

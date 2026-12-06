@@ -44,8 +44,17 @@
     <logger name="org.springframework" level="INFO"/>
     <logger name="org.apache.kafka" level="WARN"/>
 
-    <root level="INFO">
-        <appender-ref ref="CONSOLE_JSON"/>
-        <appender-ref ref="FILE_JSON"/>
-    </root>
+    <!-- Containers (docker profile: Compose and Kubernetes) log to stdout only: the platform collects the stream, and
+         the root filesystem is read-only in Kubernetes. Running from the IDE or Gradle also writes logs/. -->
+    <springProfile name="docker">
+        <root level="INFO">
+            <appender-ref ref="CONSOLE_JSON"/>
+        </root>
+    </springProfile>
+    <springProfile name="!docker">
+        <root level="INFO">
+            <appender-ref ref="CONSOLE_JSON"/>
+            <appender-ref ref="FILE_JSON"/>
+        </root>
+    </springProfile>
 </configuration>

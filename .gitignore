@@ -47,11 +47,11 @@ out/
 ehthumbs.db
 Thumbs.db
 
-# Environment & Secrets (templates: .env.example, k8s/secrets.env.example)
+# Environment & Secrets (templates: .env.example, k8s/overlays/dev/secrets.env.example)
 .env
 .env.local
 *.env
-k8s/secrets.env
+k8s/overlays/*/secrets.env
 
 # Docker data mounts (if mounted locally)
 docker-data/

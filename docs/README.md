@@ -19,8 +19,8 @@
 | [07-security/](07-security/) | Authentication, authorization, rate limits, secrets, threat model | Available |
 | `08-observability/` | Logs, metrics, traces, dashboards | Planned (Phase 4) |
 | [09-frontend/](09-frontend/) | Web app: screens, flow, structure, workflow | Available |
-| `10-operations/` | Local dev, Compose, Kubernetes, configuration reference, runbooks | Planned (Phase 8) |
-| [adr/](adr/) | Architecture Decision Records | 11 accepted |
+| [10-operations/](10-operations/) | Ways to run, Kubernetes (kind, production checklist, autoscaling), CI, configuration reference, runbooks | Available |
+| [adr/](adr/) | Architecture Decision Records | 12 accepted |
 | `interview-guide.md` | Talking points and trade-offs | Planned (Phase 9) |
 
 ## Keeping docs in sync

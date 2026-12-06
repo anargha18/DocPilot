@@ -63,7 +63,7 @@ Redis fixed window (atomic Lua `INCR` + `PEXPIRE`), checked after authentication
 | `generation` | user (new drafts + retries) | 60 / hour |
 | `api` | user, every `/api/**` call | 300 / minute |
 
-Configured under `docpilot.rate-limit.*`; `DOCPILOT_RATE_LIMIT_ENABLED=false` turns it off. If Redis fails, requests are allowed for 10 s before the next attempt (`docpilot.ratelimit.errors`). The client IP is the TCP peer; behind a proxy, `X-Forwarded-For` handling is configured with the Ingress (Phase 8).
+Configured under `docpilot.rate-limit.*`; `DOCPILOT_RATE_LIMIT_ENABLED=false` turns it off. If Redis fails, requests are allowed for 10 s before the next attempt (`docpilot.ratelimit.errors`). The client IP is the TCP peer, except in the `docker` profile (Compose, Kubernetes): there Tomcat takes it from `X-Forwarded-For`, but only from trusted proxies (private address ranges, `SERVER_TOMCAT_REMOTEIP_INTERNAL_PROXIES`). The list is read from the right, so entries a client adds itself are ignored (ADR-0012, `ForwardedHeadersIntegrationTest`).
 
 ## Uploads
 
@@ -81,7 +81,8 @@ Configured under `docpilot.rate-limit.*`; `DOCPILOT_RATE_LIMIT_ENABLED=false` tu
 | Where | Source |
 |---|---|
 | Local / Compose | `.env` (git-ignored), created by `scripts/init-env.sh` (`make env`) with random values; Compose refuses to start when a variable is missing; Spring's `local` profile imports the same file |
-| Kubernetes | kustomize `secretGenerator` from git-ignored `k8s/secrets.env` (template `k8s/secrets.env.example`) |
+| Kubernetes (kind) | kustomize `secretGenerator` from git-ignored `k8s/overlays/dev/secrets.env` (template `secrets.env.example`; `scripts/kind-up.sh` fills it with random values) |
+| Kubernetes (production) | External Secrets Operator: `ExternalSecret` syncs `docpilot-secrets` from a `ClusterSecretStore` (`k8s/overlays/production/external-secret.yaml`) |
 | Tests | Fixed test-only values in `application-test.yml` |
 
 Variables: `POSTGRES_PASSWORD`, `DOCPILOT_STORAGE_ACCESS_KEY`, `DOCPILOT_STORAGE_SECRET_KEY`, `DOCPILOT_JWT_SECRET`, `DOCPILOT_BOOTSTRAP_ADMIN_EMAIL`, `DOCPILOT_BOOTSTRAP_ADMIN_PASSWORD`, `GRAFANA_ADMIN_PASSWORD`, `OPENAI_API_KEY`, and for real X posting `X_API_KEY`, `X_API_SECRET`, `X_ACCESS_TOKEN`, `X_ACCESS_TOKEN_SECRET` (OAuth 1.0a user context; the access token can post as that account, so treat it like a password). Untrusted document text reaches the model only inside escaped delimiters ([05-ai](../05-ai/README.md#prompt-injection-defence)).

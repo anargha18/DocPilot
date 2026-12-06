@@ -30,11 +30,12 @@ public class KafkaLagMonitor {
     private final DocPilotMetrics docPilotMetrics;
     private final Optional<KafkaAdmin> kafkaAdmin;
 
+    /** The worker's consumer groups: the same lag KEDA scales the worker Deployments on (ADR-0012). */
     private static final List<String> TRACKED_GROUPS = List.of(
             "docpilot-worker-group",
+            "docpilot-generation-group",
             "docpilot-email-delivery-group",
-            "docpilot-social-delivery-group",
-            "docpilot-api-group"
+            "docpilot-social-delivery-group"
     );
 
     @Scheduled(

@@ -1,0 +1,7 @@
+# Envoy Gateway's GatewayClass, referenced by overlays/dev/gateway.yaml (installed by scripts/kind-up.sh)
+apiVersion: gateway.networking.k8s.io/v1
+kind: GatewayClass
+metadata:
+  name: eg
+spec:
+  controllerName: gateway.envoyproxy.io/gatewayclass-controller

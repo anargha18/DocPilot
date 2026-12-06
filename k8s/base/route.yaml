@@ -1,0 +1,30 @@
+# Gateway API (ADR-0012; ingress-nginx is retired). Everything goes to the web app's nginx, which serves the SPA and
+# proxies /api. The Gateway itself belongs to the overlay (listeners, TLS, class).
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: docpilot
+spec:
+  parentRefs:
+    - name: docpilot
+  rules:
+    # Live status stream (Server-Sent Events): stays open for as long as the page does, so no request timeout
+    - matches:
+        - path:
+            type: RegularExpression
+            value: "^/api/v1/documents/[^/]+/events$"
+      timeouts:
+        request: "0s"
+      backendRefs:
+        - name: docpilot-web
+          port: 8080
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /
+      timeouts:
+        # Generous for 10 MB uploads on slow links; the API answers everything else quickly (AI work is async)
+        request: 120s
+      backendRefs:
+        - name: docpilot-web
+          port: 8080

@@ -1,0 +1,102 @@
+# Production template: the application only. PostgreSQL (with pgvector), Kafka, Redis, S3, SMTP and the OTLP
+# collector are managed services; replace every "example" value below before the first deploy (docs/10-operations).
+# Needs in the cluster: a Gateway API implementation, cert-manager (Gateway support on), External Secrets Operator,
+# KEDA and metrics-server.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: docpilot
+
+resources:
+  - ../../base
+  - gateway.yaml
+  - external-secret.yaml
+  - pdb.yaml
+
+components:
+  - ../../components/autoscaling
+
+configMapGenerator:
+  - name: docpilot-config
+    behavior: merge
+    literals:
+      - SPRING_DATASOURCE_URL=jdbc:postgresql://postgres.example.internal:5432/docpilot?sslmode=require
+      - SPRING_KAFKA_BOOTSTRAP_SERVERS=kafka-1.example.internal:9092,kafka-2.example.internal:9092,kafka-3.example.internal:9092
+      - SPRING_DATA_REDIS_HOST=redis.example.internal
+      - SPRING_DATA_REDIS_PORT=6379
+      # Empty endpoint = AWS S3 with the default credential chain (IRSA / Pod Identity); see ADR-0006
+      - DOCPILOT_STORAGE_ENDPOINT=
+      - DOCPILOT_STORAGE_BUCKET=docpilot-documents-prod
+      - DOCPILOT_STORAGE_REGION=eu-central-1
+      - SPRING_MAIL_HOST=smtp.example.internal
+      - SPRING_MAIL_PORT=587
+      - DOCPILOT_EMAIL_FROM=notifications@example.com
+      - OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector.observability:4318
+      - DOCPILOT_AI_MOCK=false
+      - DOCPILOT_CORS_ALLOWED_ORIGINS=https://docpilot.example.com
+      # Replicated topics; partitions = the most consumers per worker role (maxReplicaCount below)
+      - DOCPILOT_KAFKA_TOPIC_REPLICATION_FACTOR=3
+      - DOCPILOT_KAFKA_TOPIC_PARTITIONS=6
+
+# Immutable tags built by CI (.github/workflows/ci.yml pushes sha-<commit>). A release sets them with
+#   kustomize edit set image docpilot-api=ghcr.io/anargha18/docpilot-api:sha-<commit>  (same for worker and web)
+images:
+  - name: docpilot-api
+    newName: ghcr.io/anargha18/docpilot-api
+    newTag: sha-0000000
+  - name: docpilot-worker
+    newName: ghcr.io/anargha18/docpilot-worker
+    newTag: sha-0000000
+  - name: docpilot-web
+    newName: ghcr.io/anargha18/docpilot-web
+    newTag: sha-0000000
+
+patches:
+  # Two replicas at least, spread over nodes, for the request path
+  - target:
+      kind: HorizontalPodAutoscaler
+    patch: |-
+      - op: replace
+        path: /spec/minReplicas
+        value: 2
+  - target:
+      kind: HorizontalPodAutoscaler
+      name: docpilot-api
+    patch: |-
+      - op: replace
+        path: /spec/maxReplicas
+        value: 6
+  - target:
+      kind: Deployment
+      labelSelector: app.kubernetes.io/name in (docpilot-api,docpilot-web)
+    patch: |-
+      - op: add
+        path: /spec/template/spec/topologySpreadConstraints
+        value:
+          - maxSkew: 1
+            topologyKey: kubernetes.io/hostname
+            whenUnsatisfiable: ScheduleAnyway
+            labelSelector:
+              matchLabels:
+                app.kubernetes.io/part-of: docpilot
+  # As many consumers per role as partitions
+  - target:
+      kind: ScaledObject
+    patch: |-
+      - op: replace
+        path: /spec/maxReplicaCount
+        value: 6
+  # Only the HTTPS listener serves the app, for the public host name
+  - target:
+      kind: HTTPRoute
+      name: docpilot
+    patch: |-
+      - op: replace
+        path: /spec/parentRefs
+        value:
+          - name: docpilot
+            sectionName: https
+      - op: add
+        path: /spec/hostnames
+        value:
+          - docpilot.example.com

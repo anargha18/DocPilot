@@ -29,7 +29,7 @@ DocPilot was designed to showcase production-grade backend engineering and distr
   - **Optimistic Locking**: Entity versioning (`@Version`) on `Document` and `Communication` guarding against lost updates in concurrent workflows.
 - **Data & Storage**: PostgreSQL 18 with `pgvector` HNSW indexing for cosine similarity retrieval, S3-compatible object storage (AWS SDK v2; RustFS locally, AWS S3 in the cloud) for document files, and Redis for distributed rate limiting.
 - **AI & RAG Integration**: Spring AI `ChatClient` with structured prompt templates, document parsing via Apache Tika, semantic text chunking, OpenAI embeddings, and similarity-grounded content generation.
-- **Cloud Native**: Multi-stage Docker builds producing lightweight Alpine JRE images running as non-root users, Kubernetes manifests with Kustomize, and health/liveness probes tied directly to Spring Boot Actuator.
+- **Cloud Native**: Multi-stage Docker builds with a jlink runtime and layered Spring Boot jars, running as non-root users; Kustomize overlays with Gateway API routing, KEDA autoscaling on Kafka lag and hardened pods; CI on GitHub Actions.
 - **Web App**: React 19 + TypeScript single-page app (Vite, TanStack Query, Tailwind) with live status over fetch-based Server-Sent Events, an in-memory access token with silent refresh through the HttpOnly cookie, and an API client generated from the OpenAPI document and guarded by a contract test ([ADR-0010](docs/adr/0010-web-app-stack-session-contract.md)).
 - **Full-Stack Observability**: Structured JSON logging via Logstash, Prometheus metrics scraping, custom business metrics via Micrometer, Grafana dashboards, OpenTelemetry distributed tracing with Jaeger, and correlation ID propagation across HTTP headers and Kafka records.
 
@@ -112,7 +112,8 @@ DocPilot/
 ├── libs/ai/             # Spring AI configuration, embeddings (pgvector), mock models
 ├── libs/storage/        # S3 API object storage
 ├── libs/observability/  # Correlation ids, metrics, Micrometer observations, trace context
-├── k8s/                 # Production-grade Kubernetes manifests (Kind / Minikube compatible)
+├── k8s/                 # Kustomize: base, components (in-cluster infra, KEDA/HPA), overlays dev (kind) / production
+├── .github/             # CI (GitHub Actions), CodeQL, Dependabot
 ├── docker/              # Prometheus, Grafana, and Jaeger provisioning configurations
 └── docker-compose.yml   # Full-stack multi-container composition
 ```
@@ -162,7 +163,7 @@ When running the application, live OpenAPI 3.0 documentation and the interactive
 - **Java 25** (JDK). Gradle downloads it automatically through the toolchain resolver if it is not installed.
 - **Docker** and **Docker Compose**
 - *(Optional, web development)* **Node.js 26** (`web/.nvmrc`); the Compose image builds the web app itself
-- *(Optional)* **Kubernetes CLI (`kubectl`)** and **Kind / Minikube** for Kubernetes deployment
+- *(Optional)* **Kubernetes CLI (`kubectl`)** and **kind** for the local Kubernetes deployment
 
 ---
 
@@ -388,24 +389,22 @@ make web-e2e                   # the same flow in a real browser (Playwright)
 
 ---
 
-## Kubernetes Deployment (Kind / Minikube)
+## Kubernetes Deployment
 
-Manifests under `k8s/` provide a production deployment topology with native Kustomize support:
+`k8s/` is a Kustomize base with two overlays (ADR-0012): `overlays/dev` runs everything on a local kind cluster, and `overlays/production` is a template for managed services. Traffic enters through a Gateway API `HTTPRoute`. The worker runs as three Deployments (analysis, generation, delivery); KEDA scales each on its Kafka consumer lag, and HPAs scale the API and web app on CPU.
 
 ```bash
-# 1. Create a local cluster
-kind create cluster --name docpilot
-
-# 2. Load built images into cluster
-kind load docker-image docpilot-api:latest --name docpilot
-kind load docker-image docpilot-worker:latest --name docpilot
-
-# 3. Deploy full stack
-kubectl apply -k k8s/
-
-# 4. Monitor deployment rollouts
-kubectl get pods -n docpilot -w
+make kind-up           # kind cluster + Envoy Gateway + KEDA + metrics-server, builds/loads images, applies overlays/dev
+make k8s-dev-forward   # http://localhost:8088
+kubectl -n docpilot get pods,scaledobjects,hpa
+make kind-down
 ```
+
+Details, the production checklist and runbooks: [docs/10-operations](docs/10-operations/README.md).
+
+## CI
+
+GitHub Actions (`.github/workflows/ci.yml`) runs the backend build with all tests, the web app checks, Kubernetes manifest validation, and the end-to-end flow on Compose (smoke test + Playwright) on every push and pull request. Pushes to `main` publish `sha-<commit>` images to GHCR. CodeQL and Dependabot run alongside; the live AI evals are a manual workflow.
 
 ---
 
@@ -450,6 +449,7 @@ curl -s -X POST "http://localhost:8080/api/v1/admin/dlq/replay" \
 | `make ps` | Check health and status of all containers |
 | `make logs` | Follow aggregate logs from all containers |
 | `make test` | Run test suite across all subprojects |
-| `make k8s-apply` | Apply Kubernetes manifests (kustomize; needs `k8s/secrets.env`, copy it from `k8s/secrets.env.example`) |
-| `make k8s-delete` | Delete Kubernetes resources |
+| `make kind-up` / `make kind-down` | Local Kubernetes on kind (`k8s/overlays/dev`), delete the cluster |
+| `make k8s-dev-apply` / `make k8s-dev-forward` | Re-apply the dev overlay; open it on http://localhost:8088 |
+| `make k8s-validate` | Render all overlays and validate them against the Kubernetes/CRD schemas (CI does the same) |
 | `make check-db` | Inspect PostgreSQL connectivity and pgvector extension status |

@@ -1,0 +1,74 @@
+# Local cluster (kind): the whole system including its backing services, with KEDA autoscaling.
+# scripts/kind-up.sh creates the cluster, installs Envoy Gateway, KEDA and metrics-server, builds and loads the
+# images (tag "dev"), writes secrets.env and applies this overlay. App: kubectl port-forward to the Gateway
+# (make k8s-dev-forward) -> http://localhost:8088
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: docpilot
+
+resources:
+  - ../../base
+  - gateway.yaml
+
+components:
+  - ../../components/in-cluster-infra
+  - ../../components/autoscaling
+
+# Secrets from the git-ignored secrets.env next to this file (template: secrets.env.example; kind-up.sh fills it
+# with random values). The name hash suffix rolls the pods when a secret changes.
+secretGenerator:
+  - name: docpilot-secrets
+    envs:
+      - secrets.env
+
+configMapGenerator:
+  - name: docpilot-config
+    behavior: merge
+    literals:
+      # Plain HTTP through the port-forward (browsers accept Secure cookies only on https:// and localhost)
+      - DOCPILOT_REFRESH_COOKIE_SECURE=false
+
+images:
+  - name: docpilot-api
+    newTag: dev
+  - name: docpilot-worker
+    newTag: dev
+  - name: docpilot-web
+    newTag: dev
+
+patches:
+  # Images are loaded into the kind node (kind load), never pulled
+  - target:
+      kind: Deployment
+      labelSelector: app.kubernetes.io/part-of=docpilot
+    patch: |-
+      - op: add
+        path: /spec/template/spec/containers/0/imagePullPolicy
+        value: Never
+  - target:
+      kind: Deployment
+      labelSelector: app.kubernetes.io/name=docpilot-worker
+    patch: |-
+      - op: add
+        path: /spec/template/spec/initContainers/0/imagePullPolicy
+        value: Never
+  # Small requests so the whole stack fits a ~4 GB Docker VM (4 JVMs + Kafka); limits stay
+  - target:
+      kind: Deployment
+      labelSelector: app.kubernetes.io/name in (docpilot-api,docpilot-worker)
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/containers/0/resources/requests
+        value:
+          cpu: 100m
+          memory: 384Mi
+  - target:
+      kind: StatefulSet
+      name: kafka
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/containers/0/resources/requests
+        value:
+          cpu: 100m
+          memory: 384Mi
