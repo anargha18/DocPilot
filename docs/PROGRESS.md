@@ -7,9 +7,9 @@
 
 | | |
 |---|---|
-| **Last completed phase** | Phase 9 — documentation sync, 08-observability, interview guide, README audit (F-24), CI fix (wrapper jar) (2026-12-06, **not committed yet**). Phase 8 is `5157e66`. |
+| **Last completed phase** | Phase 9 — documentation sync, 08-observability, interview guide, README audit (F-24), CI fix (wrapper jar) (2026-12-06, `080019b`). Phase 8 is `5157e66`. |
 | **Next phase** | None planned: the redesign plan (Phases 0–9) is complete. Open follow-ups are listed in the notes below. |
-| **Open owner decision** | Commit Phase 9 and push (CI should then go green on GitHub)? Run `make kind-up` (needs kind) to verify the cluster deployment and KEDA scaling live? |
+| **Open owner decision** | Push `redesign` and check that CI goes green on GitHub. Run `make kind-up` (needs kind) to verify the cluster deployment and KEDA scaling live? |
 | **Branch** | `redesign` (one commit per phase; `main` untouched) |
 | **Findings list** | [review/2026-11-22-architecture-review.md](review/2026-11-22-architecture-review.md) (IDs `F-xx`, referenced below) |
 
@@ -42,7 +42,7 @@
 | 6 | Frontend: React + Vite app in `web/` | ✅ Done 2026-12-06 (`292285a`) |
 | 7 | AI: structured outputs, prompt versioning, large-document handling, citations, evaluation harness; Mailpit in Compose; X client real or labelled simulator | ✅ Done 2026-12-06 (`c45a8dd`) |
 | 8 | CI (GitHub Actions), Helm/Kustomize overlays, KEDA autoscaling on Kafka lag | ✅ Done 2026-12-06 (`5157e66`; kind run pending) |
-| 9 | Final documentation sync + interview guide | ✅ Done 2026-12-06 (uncommitted) |
+| 9 | Final documentation sync + interview guide | ✅ Done 2026-12-06 (`080019b`) |
 
 ## Session log
 
@@ -384,7 +384,7 @@ Owner approved the phase ("start phase 8") and the commit (`5157e66`). Design: [
 - **Not run:** `make kind-up` (kind is not installed, and downloading the binary was not allowed in this session), so the Gateway, the worker roles on Kubernetes, KEDA scaling, HPAs and the init container are validated against schemas only, not on a live cluster. GitHub has not run the workflows (nothing pushed). `make evals-live` and the real X API as before.
 
 ### 2026-12-06 — Phase 9: documentation sync, interview guide, CI fix
-Owner approved the phase ("start phase 9"), and during it the CI fix below ("Fix it in Phase 9").
+Owner approved the phase ("start phase 9"), the CI fix below ("Fix it in Phase 9") and the commit (`080019b`).
 
 **CI fix (found by reading the first GitHub runs).** Both runs on `redesign` failed in the backend job ("Build and test", no test reports) and the e2e job (image build at `./gradlew bootJar`). Root cause: `gradle/wrapper/gradle-wrapper.jar` was never committed. `.gitignore` re-included it before `*.jar`, and the later rule wins, so `./gradlew` broke on every fresh clone; local builds hid it. Fix: re-include after `*.jar` (with a comment) and add the jar. Its SHA-256 equals Gradle's published checksum for 9.9.3 (`621008af…`). CI's "Collect logs" step also failed when the stack never started (Compose needs `.env`); it now creates one. Nothing else in the code changed.
 
@@ -402,7 +402,7 @@ Owner approved the phase ("start phase 9"), and during it the CI fix below ("Fix
 - Not run: CI on GitHub after the fix (needs a push); `make kind-up`; `make evals-live`; real X API (as before).
 
 ## Notes for the next session
-- Phase 9 is **not committed**; `gradle.properties` stays untracked (owner's file). After the push, check the CI run on GitHub (the first green run confirms the wrapper fix).
+- Phase 9 is committed (`080019b`); `gradle.properties` stays untracked (owner's file). After the push, check the CI run on GitHub (the first green run confirms the wrapper fix).
 - `OutboxRelay` / `OutboxEventRepository` Javadoc says `FOR UPDATE SKIP LOCKED`; Hibernate actually issues `FOR NO KEY UPDATE … SKIP LOCKED` (docs are right). Left alone: code comments were outside the Phase 9 scope.
 - To finish verifying Phase 8 on a cluster: install kind, stop Compose (`make down`), `make kind-up`, `make k8s-dev-forward`, smoke test through :8088 (docs/10-operations "Smoke test on kind"), then watch KEDA scale `docpilot-worker-analysis` while uploading several documents (`kubectl -n docpilot get scaledobjects,hpa,pods -w`). Untested assumptions to check there: KEDA resolves `bootstrapServersFromEnv` through `envFrom` (ConfigMap); Envoy Gateway honours the HTTPRoute `RegularExpression` match and `timeouts.request: 0s` for SSE; the Envoy proxy Service labels used by `make k8s-dev-forward`; everything fits ~4 GB.
 - Behind nginx in Compose every local client (smoke test, browser) reaches the API from the Docker gateway address, so they share the per-IP auth limit (20/min; `DOCPILOT_RATELIMIT_AUTH_LIMIT` raises it).
