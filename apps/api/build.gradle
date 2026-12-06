@@ -28,7 +28,7 @@ dependencies {
     testImplementation(testFixtures(project(':libs:persistence')))
     testImplementation(testFixtures(project(':libs:storage')))
     testImplementation(testFixtures(project(':libs:domain')))
-    testImplementation 'com.tngtech.archunit:archunit-junit5:1.4.1'
+    testImplementation 'com.tngtech.archunit:archunit-junit5:1.5.1'
     testImplementation 'org.testcontainers:testcontainers-junit-jupiter'
 }
 
