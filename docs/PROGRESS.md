@@ -7,7 +7,7 @@
 
 | | |
 |---|---|
-| **Last completed phase** | Phase 8 — CI (GitHub Actions), Kustomize base/components/overlays, Gateway API, KEDA on consumer lag, forwarded headers, slimmer images (2026-12-06, `22b2273`; live kind run still pending, see Phase 8 log). Phase 7 is `8644bde`. |
+| **Last completed phase** | Phase 8 — CI (GitHub Actions), Kustomize base/components/overlays, Gateway API, KEDA on consumer lag, forwarded headers, slimmer images (2026-12-06, `5157e66`; live kind run still pending, see Phase 8 log). Phase 7 is `c45a8dd`. |
 | **Next phase** | Phase 9 — Final documentation sync + interview guide. **Waiting for owner approval.** |
 | **Open owner decision** | Run `make kind-up` (needs kind installed) to verify the cluster deployment and KEDA scaling live? |
 | **Branch** | `redesign` (one commit per phase; `main` untouched) |
@@ -37,11 +37,11 @@
 | 1 | Platform upgrade: Java 25 LTS, Spring Boot 4.2, Spring AI 2.1, Jackson 3, Gradle 9.9, Kafka 4.4 / Postgres 18 images, pinned image tags; hermetic tests (F-27) | ✅ Done 2026-11-29 |
 | 2 | Critical correctness fixes F-01, F-02, F-04, F-06–F-10, F-12; S3 storage (F-28); Spring Framework 7 retry; end-to-end smoke test | ✅ Done 2026-11-29 |
 | 3 | Domain + database redesign (separate document/communication state machines, rich domain model, new tables, migrations V8+); move remaining H2 tests to Postgres (F-26) | ✅ Done 2026-12-05 |
-| 4 | Async content generation + Server-Sent Events, module restructure (`apps/`, `libs/`), replace hand-written tracing with Micrometer Observation | ✅ Done 2026-12-05 (`9858337`) |
-| 5 | Security: `users` table, JWT access + refresh, ownership checks, rate limiting wired in, upload validation, CORS, secrets out of git | ✅ Done 2026-12-06 (`4d9deca`) |
-| 6 | Frontend: React + Vite app in `web/` | ✅ Done 2026-12-06 (`2889407`) |
-| 7 | AI: structured outputs, prompt versioning, large-document handling, citations, evaluation harness; Mailpit in Compose; X client real or labelled simulator | ✅ Done 2026-12-06 (`8644bde`) |
-| 8 | CI (GitHub Actions), Helm/Kustomize overlays, KEDA autoscaling on Kafka lag | ✅ Done 2026-12-06 (`22b2273`; kind run pending) |
+| 4 | Async content generation + Server-Sent Events, module restructure (`apps/`, `libs/`), replace hand-written tracing with Micrometer Observation | ✅ Done 2026-12-05 (`71df9b0`) |
+| 5 | Security: `users` table, JWT access + refresh, ownership checks, rate limiting wired in, upload validation, CORS, secrets out of git | ✅ Done 2026-12-06 (`630b4d2`) |
+| 6 | Frontend: React + Vite app in `web/` | ✅ Done 2026-12-06 (`292285a`) |
+| 7 | AI: structured outputs, prompt versioning, large-document handling, citations, evaluation harness; Mailpit in Compose; X client real or labelled simulator | ✅ Done 2026-12-06 (`c45a8dd`) |
+| 8 | CI (GitHub Actions), Helm/Kustomize overlays, KEDA autoscaling on Kafka lag | ✅ Done 2026-12-06 (`5157e66`; kind run pending) |
 | 9 | Final documentation sync + interview guide | ⏳ Next (needs approval) |
 
 ## Session log
@@ -89,7 +89,7 @@
 - New finding **F-27**: these 3 tests silently require the local Compose stack. Planned fix: move them to Testcontainers (Phase 1 or 2).
 
 ### 2026-11-29 — Phase 1: platform upgrade
-Commit on branch `redesign` (Phase 0 is commit `d84ab11`).
+Commit on branch `redesign` (Phase 0 is commit `4f87815`).
 
 **Versions** (latest stable on Maven Central / Docker Hub, checked 2026-11-29)
 
@@ -141,7 +141,7 @@ Until decided, `DocumentAnalysisLivePipelineIntegrationTest` uses the in-memory 
 - Not yet verified: running the full Compose stack end to end on the new images (blocked on F-28 for fresh machines; do it at the start of Phase 2).
 
 ### 2026-11-29 — Phase 2: critical correctness fixes
-Commit on branch `redesign` (after Phase 1 `7984e96`). Design write-up: [06-reliability/README.md](06-reliability/README.md).
+Commit on branch `redesign` (after Phase 1 `b67ead1`). Design write-up: [06-reliability/README.md](06-reliability/README.md).
 
 **Storage: F-04, F-28 (owner chose option 1, [ADR-0006](adr/0006-object-storage-s3-api.md))**
 - `MinioStorageService` replaced by `S3StorageService` (AWS SDK v2 2.59.11, sync client, Netty excluded). No in-memory fallback: upload failure → HTTP 503, download failure → Kafka retry/DLQ.
@@ -187,7 +187,7 @@ Commit on branch `redesign` (after Phase 1 `7984e96`). Design write-up: [06-reli
 - **End-to-end on the real Compose stack** (re-run after the final relay change; same result) (`docker compose up -d --build`, all containers healthy): `scripts/smoke-test.sh` → **10 passed, 0 failed**. Social post SENT; email FAILED after 3 Kafka attempts and landed in `content.approved.dlq` (expected until Compose gets an SMTP sink, F-20). Every outbox event published exactly once with relays running in both API and worker.
 
 ### 2026-12-05 — Phase 3: domain + database redesign
-Commit on branch `redesign` (after Phase 2 `b6cc9dd`). Owner approved the phase ("start the phase 3"). Design: [ADR-0007](adr/0007-separate-lifecycles-rich-domain-model.md). Schema: [04-data/current-schema.md](04-data/current-schema.md).
+Commit on branch `redesign` (after Phase 2 `67f2e80`). Owner approved the phase ("start the phase 3"). Design: [ADR-0007](adr/0007-separate-lifecycles-rich-domain-model.md). Schema: [04-data/current-schema.md](04-data/current-schema.md).
 
 **Migration V8** (`V8__domain_redesign.sql`, converts existing rows)
 - `documents`: lifecycle `UPLOADED → PROCESSING → READY | FAILED` (old `ANALYZING` → `PROCESSING`; `ANALYZED/PENDING_APPROVAL/APPROVED/SENT` → `READY`; `FAILED` with an analysis → `READY`); `checksum_sha256`, `failure_reason`; `upload_timestamp` dropped.
@@ -316,7 +316,7 @@ Owner approved the phase ("start phase 6"). Design: [ADR-0010](adr/0010-web-app-
 - End-to-end on the rebuilt Compose stack: `scripts/smoke-test.sh` **41 passed, 0 failed**; Playwright flow **1 / 1 passing** in Chromium (screenshots reviewed: list, document, drafts, confirmation, sent).
 
 ### 2026-12-06 — Phase 7: AI quality, cost visibility, delivery providers
-Owner approved the phase ("start phase 7"). Before starting, the owner chose to commit Phase 6 first (`2889407`, `gradle.properties` left untracked) and picked **both** X options (simulator by default + real client). Design: [ADR-0011](adr/0011-ai-pipeline-structured-grounded-measured.md). Overview: [05-ai/README.md](05-ai/README.md).
+Owner approved the phase ("start phase 7"). Before starting, the owner chose to commit Phase 6 first (`292285a`, `gradle.properties` left untracked) and picked **both** X options (simulator by default + real client). Design: [ADR-0011](adr/0011-ai-pipeline-structured-grounded-measured.md). Overview: [05-ai/README.md](05-ai/README.md).
 
 **AI library (`libs/ai`, still a leaf: no domain/persistence)**
 - `AiGateway`: every model call; native structured output (`ENABLE_NATIVE_STRUCTURED_OUTPUT`; for OpenAI a JSON schema `response_format`), prompts rendered first and `NoOpTemplateRenderer` for the call (braces in documents are safe), model + token usage from the response metadata, cost from `docpilot.ai.pricing` (exact name or longest prefix; unknown model → no cost), `AiInvocationRecorder` port, Micrometer `docpilot.ai.calls|tokens|cost`. No retry.
@@ -355,7 +355,7 @@ Owner approved the phase ("start phase 7"). Before starting, the owner chose to 
 - Not run: `make evals-live` (no OpenAI key here) and posting to the real X API (no credentials); the real X client is covered by mock-server tests and the published OAuth signature example only.
 
 ### 2026-12-06 — Phase 8: CI, Kubernetes overlays, Gateway API, KEDA
-Owner approved the phase ("start phase 8") and the commit (`22b2273`). Design: [ADR-0012](adr/0012-delivery-ci-kustomize-gateway-keda.md). Operations guide: [10-operations/README.md](10-operations/README.md). Findings F-21 and F-22 closed.
+Owner approved the phase ("start phase 8") and the commit (`5157e66`). Design: [ADR-0012](adr/0012-delivery-ci-kustomize-gateway-keda.md). Operations guide: [10-operations/README.md](10-operations/README.md). Findings F-21 and F-22 closed.
 
 **CI (`.github/`)**: `ci.yml` — backend (`./gradlew build`: all tests, ArchUnit, OpenAPI contract, mock evals), web (lint, typecheck, Vitest, build), lint (`scripts/k8s-validate.sh`, actionlint, shellcheck ≥ warning), e2e (builds the three images with the GHA cache, Compose `--wait`, smoke test, Playwright; logs/traces as artifacts on failure), publish (main only: GHCR `sha-<commit>` tags, SBOM + provenance). `codeql.yml` (Java + TypeScript, `security-extended`, build-mode none), `evals-live.yml` (manual, secret `OPENAI_API_KEY`, optional model), `dependabot.yml` (Gradle, npm, Dockerfiles, Compose, Actions). All actions pinned to commit SHAs (versions looked up 2026-12-06).
 
@@ -384,7 +384,7 @@ Owner approved the phase ("start phase 8") and the commit (`22b2273`). Design: [
 - **Not run:** `make kind-up` (kind is not installed, and downloading the binary was not allowed in this session), so the Gateway, the worker roles on Kubernetes, KEDA scaling, HPAs and the init container are validated against schemas only, not on a live cluster. GitHub has not run the workflows (nothing pushed). `make evals-live` and the real X API as before.
 
 ## Notes for the next session
-- Phase 8 is committed (`22b2273`); `gradle.properties` stays untracked (owner's file).
+- Phase 8 is committed (`5157e66`); `gradle.properties` stays untracked (owner's file).
 - To finish verifying Phase 8 on a cluster: install kind, stop Compose (`make down`), `make kind-up`, `make k8s-dev-forward`, smoke test through :8088 (docs/10-operations "Smoke test on kind"), then watch KEDA scale `docpilot-worker-analysis` while uploading several documents (`kubectl -n docpilot get scaledobjects,hpa,pods -w`). Untested assumptions to check there: KEDA resolves `bootstrapServersFromEnv` through `envFrom` (ConfigMap); Envoy Gateway honours the HTTPRoute `RegularExpression` match and `timeouts.request: 0s` for SSE; the Envoy proxy Service labels used by `make k8s-dev-forward`; everything fits ~4 GB.
 - Behind nginx in Compose every local client (smoke test, browser) reaches the API from the Docker gateway address, so they share the per-IP auth limit (20/min; `DOCPILOT_RATELIMIT_AUTH_LIMIT` raises it).
 - Image builds download the Gradle distribution (services.gradle.org redirects to `release-assets.githubusercontent.com`). The wrapper now waits 120 s with 3 retries; if Docker cannot reach that host at all (seen on 2026-12-06 while the host could), build the boot jars on the host or retry later.
