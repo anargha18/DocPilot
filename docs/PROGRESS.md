@@ -7,7 +7,7 @@
 
 | | |
 |---|---|
-| **Last completed phase** | Phase 7 — AI: structured output, versioned prompts, large documents, citations, evals, `ai_invocations`; Mailpit; X simulator + real client (2026-12-06; not committed yet, waiting for owner review). Phase 6 is `2889407`. |
+| **Last completed phase** | Phase 7 — AI: structured output, versioned prompts, large documents, citations, evals, `ai_invocations`; Mailpit; X simulator + real client (2026-12-06, `8644bde`). Phase 6 is `2889407`. |
 | **Next phase** | Phase 8 — CI (GitHub Actions), Helm/Kustomize overlays, KEDA autoscaling on Kafka lag. **Waiting for owner approval.** |
 | **Open owner decision** | None |
 | **Branch** | `redesign` (one commit per phase; `main` untouched) |
@@ -40,7 +40,7 @@
 | 4 | Async content generation + Server-Sent Events, module restructure (`apps/`, `libs/`), replace hand-written tracing with Micrometer Observation | ✅ Done 2026-12-05 (`9858337`) |
 | 5 | Security: `users` table, JWT access + refresh, ownership checks, rate limiting wired in, upload validation, CORS, secrets out of git | ✅ Done 2026-12-06 (`4d9deca`) |
 | 6 | Frontend: React + Vite app in `web/` | ✅ Done 2026-12-06 (`2889407`) |
-| 7 | AI: structured outputs, prompt versioning, large-document handling, citations, evaluation harness; Mailpit in Compose; X client real or labelled simulator | ✅ Done 2026-12-06 (uncommitted) |
+| 7 | AI: structured outputs, prompt versioning, large-document handling, citations, evaluation harness; Mailpit in Compose; X client real or labelled simulator | ✅ Done 2026-12-06 (`8644bde`) |
 | 8 | CI (GitHub Actions), Helm/Kustomize overlays, KEDA autoscaling on Kafka lag | ⏳ Next (needs approval) |
 | 9 | Final documentation sync + interview guide | Pending |
 
@@ -359,7 +359,7 @@ Owner approved the phase ("start phase 7"). Before starting, the owner chose to 
 - All tests run on PostgreSQL. Spring tests in api/worker must `@Import(PostgresTestDatabase.class)` (or `WorkerTestcontainers`); there is no datasource in the test profiles, so a missing import fails fast.
 - Tests are hermetic (only Docker is needed). Long unattended runs: `caffeinate -i ./gradlew test --continue`.
 - End-to-end check: `docker compose up -d --build --wait && scripts/smoke-test.sh`.
-- Phase 7 is not committed (all changes unstaged). Commit after owner review; `gradle.properties` stays untracked (owner's file).
+- Phase 7 is committed (`8644bde`); `gradle.properties` stays untracked (owner's file).
 - Gradle build cache + deleted classes: after deleting main classes, a test that still imported them compiled "successfully" from cached output. Run `./gradlew :<module>:clean ... --no-build-cache` when classes are deleted or moved.
 - Docker image builds download the Gradle distribution whenever a `build.gradle` changes; with a slow network the wrapper's 10 s read timeout can fail the build: retry, or build images one at a time (`docker compose build docpilot-worker`).
 - Phase 8: k8s worker has no SMTP host or X settings yet (defaults: localhost SMTP, X simulator); add them with the overlays. Consider running `make evals-live` as a manual CI job with a secret.
