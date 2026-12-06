@@ -7,9 +7,9 @@
 
 | | |
 |---|---|
-| **Last completed phase** | Phase 8 — CI (GitHub Actions), Kustomize base/components/overlays, Gateway API, KEDA on consumer lag, forwarded headers, slimmer images (2026-12-06, **not committed yet**; live kind run still pending, see Phase 8 log). Phase 7 is `8644bde`. |
+| **Last completed phase** | Phase 8 — CI (GitHub Actions), Kustomize base/components/overlays, Gateway API, KEDA on consumer lag, forwarded headers, slimmer images (2026-12-06, `22b2273`; live kind run still pending, see Phase 8 log). Phase 7 is `8644bde`. |
 | **Next phase** | Phase 9 — Final documentation sync + interview guide. **Waiting for owner approval.** |
-| **Open owner decision** | Commit Phase 8? Run `make kind-up` (needs kind installed) to verify the cluster deployment and KEDA scaling live? |
+| **Open owner decision** | Run `make kind-up` (needs kind installed) to verify the cluster deployment and KEDA scaling live? |
 | **Branch** | `redesign` (one commit per phase; `main` untouched) |
 | **Findings list** | [review/2026-11-22-architecture-review.md](review/2026-11-22-architecture-review.md) (IDs `F-xx`, referenced below) |
 
@@ -41,7 +41,7 @@
 | 5 | Security: `users` table, JWT access + refresh, ownership checks, rate limiting wired in, upload validation, CORS, secrets out of git | ✅ Done 2026-12-06 (`4d9deca`) |
 | 6 | Frontend: React + Vite app in `web/` | ✅ Done 2026-12-06 (`2889407`) |
 | 7 | AI: structured outputs, prompt versioning, large-document handling, citations, evaluation harness; Mailpit in Compose; X client real or labelled simulator | ✅ Done 2026-12-06 (`8644bde`) |
-| 8 | CI (GitHub Actions), Helm/Kustomize overlays, KEDA autoscaling on Kafka lag | ✅ Done 2026-12-06 (uncommitted; kind run pending) |
+| 8 | CI (GitHub Actions), Helm/Kustomize overlays, KEDA autoscaling on Kafka lag | ✅ Done 2026-12-06 (`22b2273`; kind run pending) |
 | 9 | Final documentation sync + interview guide | ⏳ Next (needs approval) |
 
 ## Session log
@@ -355,7 +355,7 @@ Owner approved the phase ("start phase 7"). Before starting, the owner chose to 
 - Not run: `make evals-live` (no OpenAI key here) and posting to the real X API (no credentials); the real X client is covered by mock-server tests and the published OAuth signature example only.
 
 ### 2026-12-06 — Phase 8: CI, Kubernetes overlays, Gateway API, KEDA
-Owner approved the phase ("start phase 8"). Design: [ADR-0012](adr/0012-delivery-ci-kustomize-gateway-keda.md). Operations guide: [10-operations/README.md](10-operations/README.md). Findings F-21 and F-22 closed.
+Owner approved the phase ("start phase 8") and the commit (`22b2273`). Design: [ADR-0012](adr/0012-delivery-ci-kustomize-gateway-keda.md). Operations guide: [10-operations/README.md](10-operations/README.md). Findings F-21 and F-22 closed.
 
 **CI (`.github/`)**: `ci.yml` — backend (`./gradlew build`: all tests, ArchUnit, OpenAPI contract, mock evals), web (lint, typecheck, Vitest, build), lint (`scripts/k8s-validate.sh`, actionlint, shellcheck ≥ warning), e2e (builds the three images with the GHA cache, Compose `--wait`, smoke test, Playwright; logs/traces as artifacts on failure), publish (main only: GHCR `sha-<commit>` tags, SBOM + provenance). `codeql.yml` (Java + TypeScript, `security-extended`, build-mode none), `evals-live.yml` (manual, secret `OPENAI_API_KEY`, optional model), `dependabot.yml` (Gradle, npm, Dockerfiles, Compose, Actions). All actions pinned to commit SHAs (versions looked up 2026-12-06).
 
@@ -384,7 +384,7 @@ Owner approved the phase ("start phase 8"). Design: [ADR-0012](adr/0012-delivery
 - **Not run:** `make kind-up` (kind is not installed, and downloading the binary was not allowed in this session), so the Gateway, the worker roles on Kubernetes, KEDA scaling, HPAs and the init container are validated against schemas only, not on a live cluster. GitHub has not run the workflows (nothing pushed). `make evals-live` and the real X API as before.
 
 ## Notes for the next session
-- Phase 8 is **not committed**; `gradle.properties` stays untracked (owner's file).
+- Phase 8 is committed (`22b2273`); `gradle.properties` stays untracked (owner's file).
 - To finish verifying Phase 8 on a cluster: install kind, stop Compose (`make down`), `make kind-up`, `make k8s-dev-forward`, smoke test through :8088 (docs/10-operations "Smoke test on kind"), then watch KEDA scale `docpilot-worker-analysis` while uploading several documents (`kubectl -n docpilot get scaledobjects,hpa,pods -w`). Untested assumptions to check there: KEDA resolves `bootstrapServersFromEnv` through `envFrom` (ConfigMap); Envoy Gateway honours the HTTPRoute `RegularExpression` match and `timeouts.request: 0s` for SSE; the Envoy proxy Service labels used by `make k8s-dev-forward`; everything fits ~4 GB.
 - Behind nginx in Compose every local client (smoke test, browser) reaches the API from the Docker gateway address, so they share the per-IP auth limit (20/min; `DOCPILOT_RATELIMIT_AUTH_LIMIT` raises it).
 - Image builds download the Gradle distribution (services.gradle.org redirects to `release-assets.githubusercontent.com`). The wrapper now waits 120 s with 3 retries; if Docker cannot reach that host at all (seen on 2026-12-06 while the host could), build the boot jars on the host or retry later.
