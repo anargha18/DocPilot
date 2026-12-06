@@ -1,8 +1,6 @@
 # Gradle
 .gradle/
 build/
-!gradle/wrapper/gradle-wrapper.jar
-!gradle/wrapper/gradle-wrapper.properties
 
 # Java / JVM
 *.class
@@ -18,6 +16,10 @@ build/
 *.rar
 hs_err_pid*
 replay_pid*
+# The Gradle wrapper must be in git (./gradlew on a fresh clone, CI, image builds). Re-included after *.jar: in
+# .gitignore the last matching rule wins, and an earlier re-include was overridden, so the jar was never committed.
+!gradle/wrapper/gradle-wrapper.jar
+!gradle/wrapper/gradle-wrapper.properties
 
 # IntelliJ IDEA
 .idea/
@@ -47,13 +49,15 @@ out/
 ehthumbs.db
 Thumbs.db
 
-# Environment & Secrets
+# Environment & Secrets (templates: .env.example, k8s/overlays/dev/secrets.env.example)
 .env
 .env.local
 *.env
+k8s/overlays/*/secrets.env
 
 # Docker data mounts (if mounted locally)
 docker-data/
 
-#dev-help
-PROJECT.md
+# IDE (Eclipse/VS Code Java) compiler output and local runtime logs
+bin/
+logs/

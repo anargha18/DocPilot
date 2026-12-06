@@ -1,0 +1,35 @@
+# DocPilot application (ADR-0012): web app, API and the worker split into one Deployment per consumer role.
+# Not deployable on its own: an overlay adds the Gateway, the Secret, image tags and where the infrastructure is
+# (overlays/dev: everything in the cluster, for kind; overlays/production: managed services).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: docpilot
+
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: docpilot
+    includeSelectors: false
+
+resources:
+  - namespace.yaml
+  - api.yaml
+  - worker.yaml
+  - web.yaml
+  - route.yaml
+
+# Settings shared by the API and the workers. Overlays and components merge their own keys into it; the name hash
+# rolls the pods when a value changes.
+configMapGenerator:
+  - name: docpilot-config
+    literals:
+      - SPRING_PROFILES_ACTIVE=docker
+      # Actuator of the API and the workers: probes and Prometheus only, never routed by the Gateway
+      - MANAGEMENT_SERVER_PORT=8090
+      - MANAGEMENT_ENDPOINT_HEALTH_PROBES_ENABLED=true
+      - DOCPILOT_STORAGE_BUCKET=docpilot-documents
+      - DOCPILOT_AI_MOCK=true
+      - DOCPILOT_X_MODE=simulator
+      # Upper bound for consumers per role: KEDA never scales a worker role past the partition count
+      - DOCPILOT_KAFKA_TOPIC_PARTITIONS=3
+      - DOCPILOT_REFRESH_COOKIE_SECURE=true

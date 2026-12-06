@@ -1,0 +1,20 @@
+# Node drains and upgrades keep at least one API and one web pod serving (both run two or more replicas here)
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: docpilot-api
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: docpilot-api
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: docpilot-web
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: docpilot-web

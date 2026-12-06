@@ -1,0 +1,79 @@
+# Database: tests import PostgresTestDatabase (or WorkerTestcontainers); Flyway + ddl-auto=validate as in
+# production. There is no H2 fallback (F-26).
+spring:
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
+  flyway:
+    enabled: true
+    # db/testdata (persistence test fixtures): afterMigrate callback with the fixture document owner
+    locations: classpath:db/migration,classpath:db/testdata
+  kafka:
+    consumer:
+      group-id: docpilot-worker-test-group
+      auto-offset-reset: earliest
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
+  ai:
+    openai:
+      api-key: test-key
+    vectorstore:
+      type: simple
+
+docpilot:
+  ai:
+    mock: true
+  storage:
+    # Unreachable on purpose; tests that need storage import S3TestContainer (overrides the endpoint)
+    endpoint: http://127.0.0.1:1
+    access-key: test
+    secret-key: test
+  kafka:
+    retry:
+      max-attempts: 3
+      initial-interval-ms: 100
+      multiplier: 1.5
+      max-interval-ms: 500
+    lag-monitor:
+      enabled: false
+  outbox:
+    relay:
+      enabled: false
+  delivery:
+    email:
+      from: notifications@docpilot.com
+      default-recipient: team@docpilot.com
+    x:
+      mode: simulator
+  email-consumer:
+    enabled: true
+  social-consumer:
+    enabled: true
+
+resilience4j:
+  circuitbreaker:
+    instances:
+      emailDelivery:
+        sliding-window-size: 3
+        minimum-number-of-calls: 3
+        failure-rate-threshold: 50.0
+        wait-duration-in-open-state: 2000ms
+        permitted-number-of-calls-in-half-open-state: 1
+      socialDelivery:
+        sliding-window-size: 3
+        minimum-number-of-calls: 3
+        failure-rate-threshold: 50.0
+        wait-duration-in-open-state: 2000ms
+        permitted-number-of-calls-in-half-open-state: 1
+  timelimiter:
+    instances:
+      emailDelivery:
+        timeout-duration: 2s
+        cancel-running-future: true
+      socialDelivery:
+        timeout-duration: 2s
+        cancel-running-future: true

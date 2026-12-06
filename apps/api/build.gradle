@@ -1,0 +1,46 @@
+plugins {
+    id 'org.springframework.boot'
+}
+
+dependencies {
+    // No AI dependency: generation runs in the worker (F-05, F-13)
+    implementation project(':libs:messaging')
+    implementation project(':libs:storage')
+    implementation 'org.springframework.boot:spring-boot-starter-validation'
+
+    implementation 'org.springframework.boot:spring-boot-starter-webmvc'
+    implementation 'org.springframework.boot:spring-boot-starter-security'
+    implementation 'org.springframework.boot:spring-boot-starter-data-redis'
+
+    // JWT access tokens: Spring Security resource server (Nimbus) validates and issues HS256 tokens (ADR-0009)
+    implementation 'org.springframework.boot:spring-boot-starter-security-oauth2-resource-server'
+    // Upload validation: content sniffing only (no parsers; the worker extracts text)
+    implementation 'org.apache.tika:tika-core:4.2.0'
+
+    implementation 'org.springdoc:springdoc-openapi-starter-webmvc-ui:3.2.1'
+
+    testImplementation 'org.springframework.boot:spring-boot-starter-webmvc-test'
+    testImplementation 'org.springframework.boot:spring-boot-starter-security-test'
+    testImplementation 'org.springframework.boot:spring-boot-starter-security-oauth2-resource-server-test'
+    testImplementation 'org.springframework.boot:spring-boot-starter-data-redis-test'
+    testImplementation 'org.springframework.boot:spring-boot-starter-kafka-test'
+    testImplementation 'org.springframework.boot:spring-boot-testcontainers'
+    testImplementation(testFixtures(project(':libs:persistence')))
+    testImplementation(testFixtures(project(':libs:storage')))
+    testImplementation(testFixtures(project(':libs:domain')))
+    testImplementation 'com.tngtech.archunit:archunit-junit5:1.4.1'
+    testImplementation 'org.testcontainers:testcontainers-junit-jupiter'
+}
+
+// Stable artifact name for the Docker image build (Dockerfile copies build/libs/docpilot-api.jar)
+tasks.named('bootJar') {
+    archiveFileName = 'docpilot-api.jar'
+}
+
+// OpenAPI contract with the web client (ADR-0010): OpenApiContractTest compares the API's document with this snapshot
+tasks.named('test') {
+    def snapshot = rootProject.file('web/openapi.json')
+    systemProperty 'docpilot.openapi.snapshot', snapshot.absolutePath
+    systemProperty 'docpilot.openapi.update', providers.systemProperty('docpilot.openapi.update').getOrElse('false')
+    inputs.files(snapshot).withPropertyName('openApiSnapshot')
+}

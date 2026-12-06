@@ -1,0 +1,84 @@
+# S3-compatible object storage (RustFS). The applications talk to it through the AWS S3 SDK and create the bucket on
+# startup. Production points DOCPILOT_STORAGE_* at AWS S3 or another S3 service instead (ADR-0006).
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: object-storage
+  labels:
+    app.kubernetes.io/name: object-storage
+spec:
+  serviceName: object-storage
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: object-storage
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: object-storage
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        # The image runs as rustfs (10001); the volume must be writable for it
+        fsGroup: 10001
+      containers:
+        - name: rustfs
+          image: rustfs/rustfs:1.0.7
+          ports:
+            - containerPort: 9000
+              name: api
+          env:
+            - name: RUSTFS_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: docpilot-secrets
+                  key: DOCPILOT_STORAGE_ACCESS_KEY
+            - name: RUSTFS_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: docpilot-secrets
+                  key: DOCPILOT_STORAGE_SECRET_KEY
+          volumeMounts:
+            - name: data
+              mountPath: /data
+          readinessProbe:
+            httpGet:
+              path: /health/ready
+              port: api
+            periodSeconds: 5
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: api
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            timeoutSeconds: 5
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              memory: 512Mi
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 2Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: object-storage
+  labels:
+    app.kubernetes.io/name: object-storage
+spec:
+  selector:
+    app.kubernetes.io/name: object-storage
+  ports:
+    - port: 9000
+      targetPort: api
+      name: api

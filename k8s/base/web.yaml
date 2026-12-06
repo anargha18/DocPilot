@@ -1,0 +1,94 @@
+# The browser app (React build served by nginx). nginx also proxies /api to docpilot-api, so the browser sees one
+# origin (refresh cookie, no CORS; ADR-0010) and Server-Sent Events pass unbuffered.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: docpilot-web
+  labels:
+    app.kubernetes.io/name: docpilot-web
+    app.kubernetes.io/component: web
+spec:
+  # No replicas field: the HPA / KEDA owns the count, and kubectl apply would reset it otherwise
+  revisionHistoryLimit: 5
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: docpilot-web
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: docpilot-web
+        app.kubernetes.io/component: web
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 101
+        runAsGroup: 101
+        seccompProfile:
+          type: RuntimeDefault
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: web
+          image: docpilot-web
+          ports:
+            - containerPort: 8080
+              name: http
+          env:
+            - name: DOCPILOT_API_UPSTREAM
+              value: docpilot-api:8080
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 10
+          lifecycle:
+            preStop:
+              sleep:
+                seconds: 5
+          resources:
+            requests:
+              cpu: 50m
+              memory: 32Mi
+            limits:
+              memory: 128Mi
+          volumeMounts:
+            # pid and proxy temp files (nginx.conf), and the config the entrypoint renders from the template
+            - name: tmp
+              mountPath: /tmp
+            - name: conf
+              mountPath: /etc/nginx/conf.d
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        - name: conf
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: docpilot-web
+  labels:
+    app.kubernetes.io/name: docpilot-web
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: docpilot-web
+  ports:
+    - port: 8080
+      targetPort: http
+      name: http

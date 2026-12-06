@@ -1,0 +1,30 @@
+# Local development: infrastructure from `make up-infra`, secrets from the repository's .env file
+# (create it with scripts/init-env.sh; it is git-ignored). Paths cover running from the repository root
+# (java -jar) and from apps/api (./gradlew :apps:api:bootRun).
+spring:
+  config:
+    import: "optional:file:.env[.properties],optional:file:../../.env[.properties]"
+  datasource:
+    url: jdbc:postgresql://localhost:5432/docpilot
+    username: docpilot
+    password: ${POSTGRES_PASSWORD}
+    driver-class-name: org.postgresql.Driver
+    hikari:
+      maximum-pool-size: 10
+      minimum-idle: 2
+      connection-timeout: 20000
+  kafka:
+    bootstrap-servers: localhost:9092
+  data:
+    redis:
+      host: localhost
+      port: 6379
+
+docpilot:
+  security:
+    refresh-token:
+      # Plain HTTP on localhost
+      cookie-secure: false
+  storage:
+    endpoint: http://localhost:9000
+    bucket: docpilot-documents

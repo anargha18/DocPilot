@@ -1,0 +1,13 @@
+plugins {
+    id 'java-library'
+}
+
+// Event contracts, transactional outbox, idempotent consumers, Kafka configuration.
+dependencies {
+    api project(':libs:persistence')
+    api 'org.springframework.boot:spring-boot-starter-kafka'
+
+    testImplementation 'org.springframework.boot:spring-boot-starter-kafka-test'
+    testImplementation(testFixtures(project(':libs:persistence')))
+    testImplementation(testFixtures(project(':libs:domain')))
+}

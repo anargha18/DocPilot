@@ -1,0 +1,56 @@
+# Database: tests import PostgresTestDatabase (Testcontainers, fresh database per Spring context, Flyway +
+# ddl-auto=validate exactly as in production). There is no H2 fallback (F-26).
+spring:
+  jpa:
+    hibernate:
+      ddl-auto: validate
+  flyway:
+    enabled: true
+    # db/testdata (persistence test fixtures): afterMigrate callback with the fixture document owner
+    locations: classpath:db/migration,classpath:db/testdata
+  kafka:
+    bootstrap-servers: localhost:9092
+
+docpilot:
+  security:
+    jwt:
+      # Test-only signing secret (tests never talk to a real deployment)
+      secret: docpilot-test-only-signing-secret-0123456789abcdef
+    refresh-token:
+      cookie-secure: false
+    cors:
+      allowed-origins: http://localhost:5173
+  rate-limit:
+    # Tests run without Redis; RateLimitIntegrationTest enables limiting with a Redis container
+    enabled: false
+  kafka:
+    lag-monitor:
+      enabled: false
+  outbox:
+    relay:
+      enabled: false
+  sse:
+    kafka:
+      # Tests call PipelineEventListener directly; no Kafka broker is needed
+      enabled: false
+  storage:
+    bucket: docpilot-test-documents
+    # Unreachable on purpose: tests never touch a developer's local storage or AWS.
+    # Tests that need storage import S3TestContainer, which overrides this endpoint.
+    endpoint: http://127.0.0.1:1
+    access-key: test
+    secret-key: test
+
+
+management:
+  server:
+    # Same port as the application, so MockMvc reaches actuator
+    port:
+  health:
+    redis:
+      # Tests run without Redis (the rate limiter fails open); the Redis-backed limiter
+      # has its own Testcontainers test (RedisRateLimiterIntegrationTest). F-27.
+      enabled: false
+    storage:
+      # Most API tests run without object storage; S3StorageService has its own Testcontainers test.
+      enabled: false

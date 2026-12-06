@@ -1,0 +1,23 @@
+plugins {
+    id 'java-library'
+    id 'java-test-fixtures'
+}
+
+// Repositories, audit trail and the Flyway migrations (the schema). Only the API runs Flyway (F-14).
+dependencies {
+    api project(':libs:domain')
+    api project(':libs:observability')
+    api 'org.springframework.boot:spring-boot-starter-data-jpa'
+    api 'org.springframework.boot:spring-boot-starter-jackson'
+    api 'org.springframework.boot:spring-boot-starter-flyway'
+    api 'org.flywaydb:flyway-database-postgresql'
+    api 'org.postgresql:postgresql'
+
+    testImplementation 'org.springframework.boot:spring-boot-starter-data-jpa-test'
+    testImplementation(testFixtures(project(':libs:domain')))
+
+    testFixturesApi 'org.springframework.boot:spring-boot-starter-test'
+    testFixturesApi 'org.springframework.boot:spring-boot-testcontainers'
+    testFixturesApi 'org.testcontainers:testcontainers-junit-jupiter'
+    testFixturesApi 'org.testcontainers:testcontainers-postgresql'
+}

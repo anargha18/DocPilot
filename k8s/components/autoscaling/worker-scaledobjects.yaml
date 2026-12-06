@@ -1,0 +1,121 @@
+# analysis: lag threshold 3 per pod (an analysis takes seconds to minutes (model calls), so a few waiting documents already justify another pod).
+# Max replicas = topic partitions (DOCPILOT_KAFKA_TOPIC_PARTITIONS): more consumers than partitions would sit idle.
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: docpilot-worker-analysis
+spec:
+  scaleTargetRef:
+    name: docpilot-worker-analysis
+  minReplicaCount: 1
+  maxReplicaCount: 3
+  pollingInterval: 15
+  advanced:
+    horizontalPodAutoscalerConfig:
+      behavior:
+        scaleUp:
+          stabilizationWindowSeconds: 0
+          policies:
+            - type: Pods
+              value: 2
+              periodSeconds: 30
+        # Scale in slowly: a JVM worker takes ~20 s to start, and a removed pod's records are redelivered
+        scaleDown:
+          stabilizationWindowSeconds: 180
+          policies:
+            - type: Pods
+              value: 1
+              periodSeconds: 60
+  triggers:
+    - type: kafka
+      metadata:
+        # Read from the worker container's environment (docpilot-config), so the address is configured once
+        bootstrapServersFromEnv: SPRING_KAFKA_BOOTSTRAP_SERVERS
+        consumerGroup: docpilot-worker-group
+        topic: document.uploaded
+        lagThreshold: "3"
+        offsetResetPolicy: earliest
+---
+# generation: lag threshold 5 per pod (one draft is one or a few model calls).
+# Max replicas = topic partitions (DOCPILOT_KAFKA_TOPIC_PARTITIONS): more consumers than partitions would sit idle.
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: docpilot-worker-generation
+spec:
+  scaleTargetRef:
+    name: docpilot-worker-generation
+  minReplicaCount: 1
+  maxReplicaCount: 3
+  pollingInterval: 15
+  advanced:
+    horizontalPodAutoscalerConfig:
+      behavior:
+        scaleUp:
+          stabilizationWindowSeconds: 0
+          policies:
+            - type: Pods
+              value: 2
+              periodSeconds: 30
+        # Scale in slowly: a JVM worker takes ~20 s to start, and a removed pod's records are redelivered
+        scaleDown:
+          stabilizationWindowSeconds: 180
+          policies:
+            - type: Pods
+              value: 1
+              periodSeconds: 60
+  triggers:
+    - type: kafka
+      metadata:
+        # Read from the worker container's environment (docpilot-config), so the address is configured once
+        bootstrapServersFromEnv: SPRING_KAFKA_BOOTSTRAP_SERVERS
+        consumerGroup: docpilot-generation-group
+        topic: communication.requested
+        lagThreshold: "5"
+        offsetResetPolicy: earliest
+---
+# delivery: lag threshold 20 per pod (SMTP and X calls are fast; the email and social consumers read the same topic in their own groups, the larger lag wins).
+# Max replicas = topic partitions (DOCPILOT_KAFKA_TOPIC_PARTITIONS): more consumers than partitions would sit idle.
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: docpilot-worker-delivery
+spec:
+  scaleTargetRef:
+    name: docpilot-worker-delivery
+  minReplicaCount: 1
+  maxReplicaCount: 3
+  pollingInterval: 15
+  advanced:
+    horizontalPodAutoscalerConfig:
+      behavior:
+        scaleUp:
+          stabilizationWindowSeconds: 0
+          policies:
+            - type: Pods
+              value: 2
+              periodSeconds: 30
+        # Scale in slowly: a JVM worker takes ~20 s to start, and a removed pod's records are redelivered
+        scaleDown:
+          stabilizationWindowSeconds: 180
+          policies:
+            - type: Pods
+              value: 1
+              periodSeconds: 60
+  triggers:
+    - type: kafka
+      metadata:
+        # Read from the worker container's environment (docpilot-config), so the address is configured once
+        bootstrapServersFromEnv: SPRING_KAFKA_BOOTSTRAP_SERVERS
+        consumerGroup: docpilot-email-delivery-group
+        topic: communication.approved
+        lagThreshold: "20"
+        offsetResetPolicy: earliest
+    - type: kafka
+      metadata:
+        # Read from the worker container's environment (docpilot-config), so the address is configured once
+        bootstrapServersFromEnv: SPRING_KAFKA_BOOTSTRAP_SERVERS
+        consumerGroup: docpilot-social-delivery-group
+        topic: communication.approved
+        lagThreshold: "20"
+        offsetResetPolicy: earliest

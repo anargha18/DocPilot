@@ -1,0 +1,141 @@
+spring:
+  application:
+    name: docpilot-api
+  profiles:
+    active: ${SPRING_PROFILES_ACTIVE:local}
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
+    show-sql: false
+    properties:
+      hibernate:
+        dialect: org.hibernate.dialect.PostgreSQLDialect
+        format_sql: true
+  servlet:
+    multipart:
+      # Upload limit (F-11); UploadValidator enforces the same file size
+      max-file-size: ${DOCPILOT_UPLOAD_MAX_FILE_SIZE:10MB}
+      max-request-size: ${DOCPILOT_UPLOAD_MAX_REQUEST_SIZE:11MB}
+  data:
+    redis:
+      # The rate limiter fails open; short timeouts keep a Redis outage from slowing every request
+      timeout: 500ms
+      connect-timeout: 500ms
+  flyway:
+    enabled: true
+    baseline-on-migrate: true
+    locations: classpath:db/migration
+  kafka:
+    # Micrometer Observation for Kafka (F-17): producer spans inject W3C trace headers, consumer spans continue them
+    template:
+      observation-enabled: true
+    listener:
+      observation-enabled: true
+    producer:
+      acks: all
+      retries: 3
+      properties:
+        # Bound how long send() may block when the broker is unreachable (default 60 s); the outbox relay
+        # holds row locks while sending, so it must fail fast and retry on the next cycle.
+        max.block.ms: 5000
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
+    consumer:
+      group-id: docpilot-api-group
+      auto-offset-reset: earliest
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+
+server:
+  port: 8080
+  error:
+    # Never leak exception details in Spring Boot's fallback error responses
+    include-message: never
+    include-stacktrace: never
+    include-exception: false
+
+springdoc:
+  # Responses without an explicit `produces` are JSON (the web client's types are generated from this document)
+  default-produces-media-type: application/json
+  # Stable key order, so the committed snapshot (web/openapi.json) diffs cleanly
+  writer-with-order-by-keys: true
+
+management:
+  server:
+    # Actuator runs on its own port, not exposed publicly (Prometheus scrapes it, probes use it). Requests on this
+    # port need no credentials; on the application port only health and info are public (ADR-0009).
+    port: ${MANAGEMENT_SERVER_PORT:8090}
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,prometheus
+      base-path: /actuator
+  tracing:
+    sampling:
+      probability: 1.0
+  opentelemetry:
+    tracing:
+      export:
+        otlp:
+          endpoint: ${OTEL_EXPORTER_OTLP_ENDPOINT:http://localhost:4318}/v1/traces
+  otlp:
+    metrics:
+      export:
+        # Metrics are scraped by Prometheus from /actuator/prometheus; Boot 4's OpenTelemetry
+        # starter would otherwise also push them over OTLP to localhost:4318 and log export errors.
+        enabled: false
+  endpoint:
+    health:
+      show-details: when-authorized
+      roles: ADMIN
+      probes:
+        enabled: true
+  health:
+    db:
+      enabled: true
+    diskspace:
+      enabled: true
+    ping:
+      enabled: true
+  info:
+    env:
+      enabled: true
+
+docpilot:
+  security:
+    jwt:
+      # Required, at least 32 bytes. No default on purpose (F-11): the API does not start without it.
+      secret: ${DOCPILOT_JWT_SECRET:}
+      access-token-ttl: ${DOCPILOT_JWT_ACCESS_TOKEN_TTL:PT15M}
+    refresh-token:
+      ttl: ${DOCPILOT_REFRESH_TOKEN_TTL:P7D}
+      session-max-age: ${DOCPILOT_SESSION_MAX_AGE:P30D}
+      # Secure cookies are only sent over HTTPS (browsers also accept them on http://localhost)
+      cookie-secure: ${DOCPILOT_REFRESH_COOKIE_SECURE:true}
+    registration-enabled: ${DOCPILOT_REGISTRATION_ENABLED:true}
+    bootstrap-admin:
+      email: ${DOCPILOT_BOOTSTRAP_ADMIN_EMAIL:}
+      password: ${DOCPILOT_BOOTSTRAP_ADMIN_PASSWORD:}
+    cors:
+      allowed-origins: ${DOCPILOT_CORS_ALLOWED_ORIGINS:http://localhost:5173}
+  rate-limit:
+    enabled: ${DOCPILOT_RATE_LIMIT_ENABLED:true}
+  storage:
+    # Defaults target the local S3-compatible server. To use AWS S3, set DOCPILOT_STORAGE_ENDPOINT to an
+    # empty value explicitly and provide AWS credentials (ADR-0006). Real AWS is never used implicitly.
+    endpoint: ${DOCPILOT_STORAGE_ENDPOINT:http://localhost:9000}
+    # Credentials come from the environment (.env locally); empty = AWS default credential chain
+    access-key: ${DOCPILOT_STORAGE_ACCESS_KEY:}
+    secret-key: ${DOCPILOT_STORAGE_SECRET_KEY:}
+    bucket: ${DOCPILOT_STORAGE_BUCKET:docpilot-documents}
+    region: ${DOCPILOT_STORAGE_REGION:us-east-1}
+    path-style-access: true
+  outbox:
+    relay:
+      enabled: true
+      fixed-delay-ms: 1000
+      initial-delay-ms: 1000
+      batch-size: 50
+      send-timeout: 10s
+    retention: P7D

@@ -1,0 +1,345 @@
+# The worker image runs as one Deployment per consumer role (ADR-0001, ADR-0012). Each role has its own consumer
+# group(s), so KEDA scales it on its own lag (components/autoscaling). Every pod also runs the outbox relay (rows are
+# claimed with SKIP LOCKED, so any number of relays is safe).
+
+# analysis: document.uploaded: text extraction, chunks + embeddings, analysis (AI calls; large documents map-reduce)
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: docpilot-worker-analysis
+  labels:
+    app.kubernetes.io/name: docpilot-worker
+    app.kubernetes.io/component: worker-analysis
+spec:
+  # No replicas field: the HPA / KEDA owns the count, and kubectl apply would reset it otherwise
+  revisionHistoryLimit: 5
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: docpilot-worker
+      app.kubernetes.io/component: worker-analysis
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: docpilot-worker
+        app.kubernetes.io/component: worker-analysis
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8090"
+        prometheus.io/path: /actuator/prometheus
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      # A record that is cut off is not committed and is redelivered to another pod; the idempotency table and the
+      # status guards make the second run safe (docs/06-reliability)
+      terminationGracePeriodSeconds: 60
+      initContainers:
+        # The API owns the schema: start once it is ready (migrations applied), like depends_on in Compose
+        - name: wait-for-schema
+          image: docpilot-worker
+          command:
+            - sh
+            - -c
+            - until curl -fsS -o /dev/null http://docpilot-api-management:8090/actuator/health/readiness; do echo "waiting for the API (schema migrations)"; sleep 3; done
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              memory: 32Mi
+      containers:
+        - name: worker
+          image: docpilot-worker
+          ports:
+            - containerPort: 8090
+              name: management
+          envFrom:
+            - configMapRef:
+                name: docpilot-config
+            - secretRef:
+                name: docpilot-secrets
+          env:
+            - name: DOCPILOT_ANALYSIS_CONSUMER_ENABLED
+              value: "true"
+            - name: DOCPILOT_GENERATION_CONSUMER_ENABLED
+              value: "false"
+            - name: DOCPILOT_EMAIL_CONSUMER_ENABLED
+              value: "false"
+            - name: DOCPILOT_SOCIAL_CONSUMER_ENABLED
+              value: "false"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          startupProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: management
+            periodSeconds: 5
+            failureThreshold: 36
+          livenessProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: management
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /actuator/health/readiness
+              port: management
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: 250m
+              memory: 640Mi
+            limits:
+              memory: 1Gi
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        # Tika and the AWS SDK write temporary files
+        - name: tmp
+          emptyDir:
+            sizeLimit: 512Mi
+---
+# generation: communication.requested: grounded email / social drafts (AI calls)
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: docpilot-worker-generation
+  labels:
+    app.kubernetes.io/name: docpilot-worker
+    app.kubernetes.io/component: worker-generation
+spec:
+  # No replicas field: the HPA / KEDA owns the count, and kubectl apply would reset it otherwise
+  revisionHistoryLimit: 5
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: docpilot-worker
+      app.kubernetes.io/component: worker-generation
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: docpilot-worker
+        app.kubernetes.io/component: worker-generation
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8090"
+        prometheus.io/path: /actuator/prometheus
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      # A record that is cut off is not committed and is redelivered to another pod; the idempotency table and the
+      # status guards make the second run safe (docs/06-reliability)
+      terminationGracePeriodSeconds: 60
+      initContainers:
+        # The API owns the schema: start once it is ready (migrations applied), like depends_on in Compose
+        - name: wait-for-schema
+          image: docpilot-worker
+          command:
+            - sh
+            - -c
+            - until curl -fsS -o /dev/null http://docpilot-api-management:8090/actuator/health/readiness; do echo "waiting for the API (schema migrations)"; sleep 3; done
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              memory: 32Mi
+      containers:
+        - name: worker
+          image: docpilot-worker
+          ports:
+            - containerPort: 8090
+              name: management
+          envFrom:
+            - configMapRef:
+                name: docpilot-config
+            - secretRef:
+                name: docpilot-secrets
+          env:
+            - name: DOCPILOT_ANALYSIS_CONSUMER_ENABLED
+              value: "false"
+            - name: DOCPILOT_GENERATION_CONSUMER_ENABLED
+              value: "true"
+            - name: DOCPILOT_EMAIL_CONSUMER_ENABLED
+              value: "false"
+            - name: DOCPILOT_SOCIAL_CONSUMER_ENABLED
+              value: "false"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          startupProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: management
+            periodSeconds: 5
+            failureThreshold: 36
+          livenessProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: management
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /actuator/health/readiness
+              port: management
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: 250m
+              memory: 640Mi
+            limits:
+              memory: 1Gi
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        # Tika and the AWS SDK write temporary files
+        - name: tmp
+          emptyDir:
+            sizeLimit: 512Mi
+---
+# delivery: communication.approved: email (SMTP) and social (X) delivery
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: docpilot-worker-delivery
+  labels:
+    app.kubernetes.io/name: docpilot-worker
+    app.kubernetes.io/component: worker-delivery
+spec:
+  # No replicas field: the HPA / KEDA owns the count, and kubectl apply would reset it otherwise
+  revisionHistoryLimit: 5
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: docpilot-worker
+      app.kubernetes.io/component: worker-delivery
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: docpilot-worker
+        app.kubernetes.io/component: worker-delivery
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8090"
+        prometheus.io/path: /actuator/prometheus
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      # A record that is cut off is not committed and is redelivered to another pod; the idempotency table and the
+      # status guards make the second run safe (docs/06-reliability)
+      terminationGracePeriodSeconds: 60
+      initContainers:
+        # The API owns the schema: start once it is ready (migrations applied), like depends_on in Compose
+        - name: wait-for-schema
+          image: docpilot-worker
+          command:
+            - sh
+            - -c
+            - until curl -fsS -o /dev/null http://docpilot-api-management:8090/actuator/health/readiness; do echo "waiting for the API (schema migrations)"; sleep 3; done
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              memory: 32Mi
+      containers:
+        - name: worker
+          image: docpilot-worker
+          ports:
+            - containerPort: 8090
+              name: management
+          envFrom:
+            - configMapRef:
+                name: docpilot-config
+            - secretRef:
+                name: docpilot-secrets
+          env:
+            - name: DOCPILOT_ANALYSIS_CONSUMER_ENABLED
+              value: "false"
+            - name: DOCPILOT_GENERATION_CONSUMER_ENABLED
+              value: "false"
+            - name: DOCPILOT_EMAIL_CONSUMER_ENABLED
+              value: "true"
+            - name: DOCPILOT_SOCIAL_CONSUMER_ENABLED
+              value: "true"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          startupProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: management
+            periodSeconds: 5
+            failureThreshold: 36
+          livenessProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: management
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /actuator/health/readiness
+              port: management
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: 250m
+              memory: 640Mi
+            limits:
+              memory: 1Gi
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        # Tika and the AWS SDK write temporary files
+        - name: tmp
+          emptyDir:
+            sizeLimit: 512Mi

@@ -1,0 +1,9 @@
+# Autoscaling (ADR-0012). Workers: KEDA scales each consumer role on its own Kafka consumer lag (work waiting), which
+# CPU cannot see (an analysis pod mostly waits on the model). API and web app: HPA on CPU.
+# Needs KEDA and metrics-server in the cluster (scripts/kind-up.sh installs both on kind).
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+
+resources:
+  - worker-scaledobjects.yaml
+  - hpa.yaml

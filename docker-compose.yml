@@ -1,6 +1,6 @@
 services:
   postgres:
-    image: pgvector/pgvector:pg16
+    image: pgvector/pgvector:0.8.7-pg18
     container_name: docpilot-postgres
     restart: unless-stopped
     ports:
@@ -8,9 +8,10 @@ services:
     environment:
       POSTGRES_DB: docpilot
       POSTGRES_USER: docpilot
-      POSTGRES_PASSWORD: docpilot_secret
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run scripts/init-env.sh to create .env}
     volumes:
-      - postgres_data:/var/lib/postgresql/data
+      # Postgres 18 images keep data under /var/lib/postgresql/<major>; new volume name avoids reusing pg16 data
+      - postgres18_data:/var/lib/postgresql
       - ./docker/postgres/init-extensions.sql:/docker-entrypoint-initdb.d/01-init-extensions.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U docpilot -d docpilot"]
@@ -19,7 +20,7 @@ services:
       retries: 5
 
   kafka:
-    image: apache/kafka:3.8.0
+    image: apache/kafka:4.4.0
     container_name: docpilot-kafka
     restart: unless-stopped
     ports:
@@ -39,7 +40,7 @@ services:
       KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
       CLUSTER_ID: 4L622nShTZaJguQ5RKGETg
     volumes:
-      - kafka_data:/var/lib/kafka/data
+      - kafka4_data:/var/lib/kafka/data
     healthcheck:
       test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list > /dev/null 2>&1 || exit 1"]
       interval: 10s
@@ -48,7 +49,7 @@ services:
       start_period: 15s
 
   kafka-ui:
-    image: provectuslabs/kafka-ui:latest
+    image: kafbat/kafka-ui:v1.5.1
     container_name: docpilot-kafka-ui
     restart: unless-stopped
     ports:
@@ -61,7 +62,7 @@ services:
         condition: service_healthy
 
   redis:
-    image: redis:7-alpine
+    image: redis:8.12.0-alpine
     container_name: docpilot-redis
     restart: unless-stopped
     ports:
@@ -74,78 +75,88 @@ services:
       timeout: 5s
       retries: 5
 
-  minio:
-    image: minio/minio:latest
-    container_name: docpilot-minio
+  object-storage:
+    # S3-compatible object store (MinIO no longer publishes images; ADR-0006). The app uses the AWS S3 SDK,
+    # so this can be swapped for AWS S3 or any S3-compatible server through DOCPILOT_STORAGE_* settings.
+    image: rustfs/rustfs:1.0.7
+    container_name: docpilot-object-storage
     restart: unless-stopped
     ports:
-      - "9000:9000"
-      - "9001:9001"
-    command: server /data --console-address ":9001"
+      - "9000:9000"   # S3 API
+      - "9001:9001"   # web console
     environment:
-      MINIO_ROOT_USER: minioadmin
-      MINIO_ROOT_PASSWORD: minioadmin
+      RUSTFS_ACCESS_KEY: ${DOCPILOT_STORAGE_ACCESS_KEY:?Run scripts/init-env.sh to create .env}
+      RUSTFS_SECRET_KEY: ${DOCPILOT_STORAGE_SECRET_KEY:?Run scripts/init-env.sh to create .env}
     volumes:
-      - minio_data:/data
+      - object_storage_data:/data
     healthcheck:
-      test: ["CMD-SHELL", "curl -f http://localhost:9000/minio/health/live || exit 1"]
+      test: ["CMD-SHELL", "curl -fs http://localhost:9000/health || exit 1"]
       interval: 5s
       timeout: 5s
-      retries: 5
-
-  minio-init:
-    image: minio/mc:latest
-    container_name: docpilot-minio-init
-    depends_on:
-      minio:
-        condition: service_healthy
-    entrypoint: >
-      /bin/sh -c "
-      /usr/bin/mc alias set myminio http://minio:9000 minioadmin minioadmin;
-      /usr/bin/mc mb --ignore-existing myminio/docpilot-documents;
-      exit 0;
-      "
+      retries: 10
 
   jaeger:
-    image: jaegertracing/all-in-one:1.60.0
+    image: jaegertracing/jaeger:2.23.0
     container_name: docpilot-jaeger
     restart: unless-stopped
     ports:
       - "16686:16686"
       - "4317:4317"
       - "4318:4318"
+
+  # Local SMTP server with a web UI (F-20): the worker's emails are delivered here, never to real inboxes.
+  # UI and REST API: http://localhost:8025
+  mailpit:
+    image: axllent/mailpit:v1.34.0
+    container_name: docpilot-mailpit
+    restart: unless-stopped
+    ports:
+      - "8025:8025"
+      - "1025:1025"
     environment:
-      - COLLECTOR_OTLP_ENABLED=true
+      MP_MAX_MESSAGES: 1000
+    healthcheck:
+      test: ["CMD", "/mailpit", "readyz"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
 
   docpilot-api:
     build:
       context: .
       dockerfile: Dockerfile
       args:
-        APP_MODULE: docpilot-api
+        APP: api
     image: docpilot-api:latest
     container_name: docpilot-api
     restart: unless-stopped
     ports:
       - "8080:8080"
+      # Actuator (management port): local machine only, never published in a real deployment
+      - "127.0.0.1:8090:8090"
     environment:
       SPRING_PROFILES_ACTIVE: docker
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/docpilot
       SPRING_DATASOURCE_USERNAME: docpilot
-      SPRING_DATASOURCE_PASSWORD: docpilot_secret
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:?Run scripts/init-env.sh to create .env}
       SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:29092
       SPRING_DATA_REDIS_HOST: redis
       SPRING_DATA_REDIS_PORT: 6379
-      DOCPILOT_STORAGE_ENDPOINT: http://minio:9000
-      DOCPILOT_STORAGE_ACCESS_KEY: minioadmin
-      DOCPILOT_STORAGE_SECRET_KEY: minioadmin
+      DOCPILOT_STORAGE_ENDPOINT: http://object-storage:9000
+      DOCPILOT_STORAGE_ACCESS_KEY: ${DOCPILOT_STORAGE_ACCESS_KEY:?Run scripts/init-env.sh to create .env}
+      DOCPILOT_STORAGE_SECRET_KEY: ${DOCPILOT_STORAGE_SECRET_KEY:?Run scripts/init-env.sh to create .env}
       DOCPILOT_STORAGE_BUCKET: docpilot-documents
-      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318/v1/traces
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
       DOCPILOT_AI_MOCK: "true"
-      DOCPILOT_DEFAULT_USER_USERNAME: user
-      DOCPILOT_DEFAULT_USER_PASSWORD: password
-      DOCPILOT_ADMIN_USERNAME: admin
-      DOCPILOT_ADMIN_PASSWORD: password
+      DOCPILOT_JWT_SECRET: ${DOCPILOT_JWT_SECRET:?Run scripts/init-env.sh to create .env}
+      DOCPILOT_BOOTSTRAP_ADMIN_EMAIL: ${DOCPILOT_BOOTSTRAP_ADMIN_EMAIL:-}
+      DOCPILOT_BOOTSTRAP_ADMIN_PASSWORD: ${DOCPILOT_BOOTSTRAP_ADMIN_PASSWORD:-}
+      # Plain HTTP on localhost; keep the default (true) behind HTTPS
+      DOCPILOT_REFRESH_COOKIE_SECURE: "false"
+      DOCPILOT_CORS_ALLOWED_ORIGINS: ${DOCPILOT_CORS_ALLOWED_ORIGINS:-http://localhost:5173}
+      # Auth requests per client IP and minute. Every local client reaches the API from the Docker network's gateway
+      # address, so the smoke test and the Playwright flow share one budget; CI raises it.
+      DOCPILOT_RATELIMIT_AUTH_LIMIT: ${DOCPILOT_RATELIMIT_AUTH_LIMIT:-20}
     depends_on:
       postgres:
         condition: service_healthy
@@ -153,21 +164,41 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
-      minio-init:
-        condition: service_completed_successfully
+      object-storage:
+        condition: service_healthy
     healthcheck:
-      test: ["CMD-SHELL", "curl -f http://localhost:8080/actuator/health || exit 1"]
+      test: ["CMD-SHELL", "curl -f http://localhost:8090/actuator/health || exit 1"]
       interval: 10s
       timeout: 5s
       retries: 5
       start_period: 30s
+
+  docpilot-web:
+    build:
+      context: ./web
+    image: docpilot-web:latest
+    container_name: docpilot-web
+    restart: unless-stopped
+    ports:
+      # The browser app; nginx proxies /api to docpilot-api (one origin, ADR-0010)
+      - "4173:8080"
+    environment:
+      DOCPILOT_API_UPSTREAM: docpilot-api:8080
+    depends_on:
+      docpilot-api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/healthz || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
 
   docpilot-worker:
     build:
       context: .
       dockerfile: Dockerfile
       args:
-        APP_MODULE: docpilot-worker
+        APP: worker
     image: docpilot-worker:latest
     container_name: docpilot-worker
     restart: unless-stopped
@@ -177,21 +208,36 @@ services:
       SPRING_PROFILES_ACTIVE: docker
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/docpilot
       SPRING_DATASOURCE_USERNAME: docpilot
-      SPRING_DATASOURCE_PASSWORD: docpilot_secret
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:?Run scripts/init-env.sh to create .env}
       SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:29092
-      DOCPILOT_STORAGE_ENDPOINT: http://minio:9000
-      DOCPILOT_STORAGE_ACCESS_KEY: minioadmin
-      DOCPILOT_STORAGE_SECRET_KEY: minioadmin
+      DOCPILOT_STORAGE_ENDPOINT: http://object-storage:9000
+      DOCPILOT_STORAGE_ACCESS_KEY: ${DOCPILOT_STORAGE_ACCESS_KEY:?Run scripts/init-env.sh to create .env}
+      DOCPILOT_STORAGE_SECRET_KEY: ${DOCPILOT_STORAGE_SECRET_KEY:?Run scripts/init-env.sh to create .env}
       DOCPILOT_STORAGE_BUCKET: docpilot-documents
-      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318/v1/traces
-      DOCPILOT_AI_MOCK: "true"
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
+      # Offline mock model by default; DOCPILOT_AI_MOCK=false + OPENAI_API_KEY in .env uses OpenAI
+      DOCPILOT_AI_MOCK: ${DOCPILOT_AI_MOCK:-true}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-mock-key}
+      # Extra worker settings as JSON, e.g. the chat model and its price (docs/05-ai/README.md#configuration)
+      SPRING_APPLICATION_JSON: ${DOCPILOT_WORKER_CONFIG_JSON:-}
+      # Emails go to Mailpit (F-20)
+      SPRING_MAIL_HOST: mailpit
+      SPRING_MAIL_PORT: "1025"
+      # X: labelled simulator unless DOCPILOT_X_MODE=api and the four X_* credentials are set
+      DOCPILOT_X_MODE: ${DOCPILOT_X_MODE:-simulator}
+      X_API_KEY: ${X_API_KEY:-}
+      X_API_SECRET: ${X_API_SECRET:-}
+      X_ACCESS_TOKEN: ${X_ACCESS_TOKEN:-}
+      X_ACCESS_TOKEN_SECRET: ${X_ACCESS_TOKEN_SECRET:-}
     depends_on:
       postgres:
         condition: service_healthy
+      mailpit:
+        condition: service_healthy
       kafka:
         condition: service_healthy
-      minio-init:
-        condition: service_completed_successfully
+      object-storage:
+        condition: service_healthy
       docpilot-api:
         condition: service_healthy
     healthcheck:
@@ -202,7 +248,7 @@ services:
       start_period: 30s
 
   prometheus:
-    image: prom/prometheus:v2.54.1
+    image: prom/prometheus:v3.16.0
     container_name: docpilot-prometheus
     restart: unless-stopped
     ports:
@@ -221,17 +267,18 @@ services:
       - docpilot-worker
 
   grafana:
-    image: grafana/grafana:11.2.0
+    image: grafana/grafana:13.3.2
     container_name: docpilot-grafana
     restart: unless-stopped
     ports:
       - "3000:3000"
     environment:
       - GF_SECURITY_ADMIN_USER=admin
-      - GF_SECURITY_ADMIN_PASSWORD=admin
+      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_ADMIN_PASSWORD:?Run scripts/init-env.sh to create .env}
       - GF_USERS_ALLOW_SIGN_UP=false
       - GF_AUTH_ANONYMOUS_ENABLED=true
-      - GF_AUTH_ANONYMOUS_ORG_ROLE=Admin
+      # Anonymous visitors may view dashboards; changing them needs the admin login
+      - GF_AUTH_ANONYMOUS_ORG_ROLE=Viewer
     volumes:
       - ./docker/grafana/provisioning/datasources:/etc/grafana/provisioning/datasources:ro
       - ./docker/grafana/provisioning/dashboards:/etc/grafana/provisioning/dashboards:ro
@@ -240,7 +287,7 @@ services:
       - prometheus
 
 volumes:
-  postgres_data:
-  kafka_data:
+  postgres18_data:
+  kafka4_data:
   redis_data:
-  minio_data:
+  object_storage_data:

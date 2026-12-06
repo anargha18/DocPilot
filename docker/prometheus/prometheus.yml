@@ -6,7 +6,8 @@ scrape_configs:
   - job_name: 'docpilot-api'
     metrics_path: '/actuator/prometheus'
     static_configs:
-      - targets: ['docpilot-api:8080']
+      # Management port (actuator is not served publicly on 8080)
+      - targets: ['docpilot-api:8090']
         labels:
           application: 'docpilot-api'
 

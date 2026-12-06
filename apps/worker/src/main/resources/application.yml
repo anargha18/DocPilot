@@ -1,0 +1,221 @@
+spring:
+  application:
+    name: docpilot-worker
+  profiles:
+    active: ${SPRING_PROFILES_ACTIVE:local}
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
+  flyway:
+    # The API is the only schema owner (F-14); the worker validates the schema with Hibernate and, in Compose,
+    # starts only after the API is healthy (migrations applied)
+    enabled: false
+  kafka:
+    # Micrometer Observation for Kafka (F-17): producer spans inject W3C trace headers, consumer spans continue them
+    template:
+      observation-enabled: true
+    listener:
+      observation-enabled: true
+    producer:
+      acks: all
+      retries: 3
+      properties:
+        # Bound how long send() may block when the broker is unreachable (default 60 s); the outbox relay
+        # holds row locks while sending, so it must fail fast and retry on the next cycle.
+        max.block.ms: 5000
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
+    consumer:
+      group-id: docpilot-worker-group
+      auto-offset-reset: earliest
+      properties:
+        # A large document is analysed with map-reduce (many model calls); allow 10 min per record before the
+        # broker considers the consumer dead (default 5 min)
+        max.poll.interval.ms: 600000
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+  ai:
+    openai:
+      api-key: ${OPENAI_API_KEY:mock-key}
+      # No retries inside the client: the Kafka error handler retries the record (F-09, CLAUDE.md). The default
+      # (3) would multiply every Kafka attempt. Model: SPRING_AI_OPENAI_CHAT_OPTIONS_MODEL (Spring AI's default
+      # otherwise); add its price under docpilot.ai.pricing.
+      max-retries: 0
+      timeout: 60s
+    vectorstore:
+      type: pgvector
+      pgvector:
+        table-name: document_chunks
+        schema-name: public
+        dimensions: 1536
+        distance-type: COSINE_DISTANCE
+        index-type: HNSW
+        initialize-schema: false
+        schema-validation: true
+
+docpilot:
+  ai:
+    mock: ${DOCPILOT_AI_MOCK:true}
+    # Large documents (ADR-0011): one call up to single-pass-max-tokens, map-reduce above, refused above max
+    analysis:
+      single-pass-max-tokens: 12000
+      section-tokens: 6000
+      max-input-tokens: 150000
+      map-concurrency: 4
+    generation:
+      whole-document-max-tokens: 6000
+      max-sources: 8
+      per-query-top-k: 3
+      max-fact-queries: 5
+    # Active prompt versions (libs/ai/src/main/resources/prompts/<id>/<version>/)
+    prompts:
+      analysis: v1
+      analysis-section: v1
+      analysis-merge: v1
+      email: v1
+      social: v1
+    # USD per million tokens by model name or prefix; models without a price are recorded without a cost.
+    # Add the OpenAI model in use from the provider's price list, e.g.
+    #   docpilot.ai.pricing.<model>.input-per-million / .output-per-million
+    pricing:
+      docpilot-mock:
+        input-per-million: 0
+        output-per-million: 0
+  storage:
+    endpoint: ${DOCPILOT_STORAGE_ENDPOINT:http://localhost:9000}
+    # Credentials come from the environment (.env locally); empty = AWS default credential chain
+    access-key: ${DOCPILOT_STORAGE_ACCESS_KEY:}
+    secret-key: ${DOCPILOT_STORAGE_SECRET_KEY:}
+    bucket: ${DOCPILOT_STORAGE_BUCKET:docpilot-documents}
+    region: us-east-1
+    path-style-access: true
+  kafka:
+    retry:
+      max-attempts: 3
+      initial-interval-ms: 1000
+      multiplier: 2.0
+      max-interval-ms: 5000
+  outbox:
+    # The relay also runs here (rows are claimed with SKIP LOCKED), so worker events flow even if the API is down
+    relay:
+      enabled: true
+      fixed-delay-ms: 1000
+      send-timeout: 10s
+    retention: P7D
+  delivery:
+    email:
+      from: ${DOCPILOT_EMAIL_FROM:notifications@docpilot.com}
+      default-recipient: ${DOCPILOT_EMAIL_RECIPIENT:team@docpilot.com}
+    # F-20: "simulator" (default) publishes nothing and labels the delivery as simulated; "api" posts through the
+    # X API v2 with OAuth 1.0a user-context credentials (docs/05-ai/README.md#x-delivery)
+    x:
+      mode: ${DOCPILOT_X_MODE:simulator}
+      base-url: ${X_API_BASE_URL:https://api.x.com}
+      api-key: ${X_API_KEY:}
+      api-secret: ${X_API_SECRET:}
+      access-token: ${X_ACCESS_TOKEN:}
+      access-token-secret: ${X_ACCESS_TOKEN_SECRET:}
+  # Consumer roles: all in one process (Compose), or one Deployment per role, each scaled on its own consumer lag by
+  # KEDA (Kubernetes: analysis, generation, delivery = email + social; ADR-0001, ADR-0012)
+  analysis-consumer:
+    enabled: ${DOCPILOT_ANALYSIS_CONSUMER_ENABLED:true}
+  generation-consumer:
+    enabled: ${DOCPILOT_GENERATION_CONSUMER_ENABLED:true}
+  email-consumer:
+    enabled: ${DOCPILOT_EMAIL_CONSUMER_ENABLED:true}
+  social-consumer:
+    enabled: ${DOCPILOT_SOCIAL_CONSUMER_ENABLED:true}
+
+resilience4j:
+  circuitbreaker:
+    instances:
+      emailDelivery:
+        sliding-window-size: 5
+        minimum-number-of-calls: 3
+        failure-rate-threshold: 50.0
+        wait-duration-in-open-state: 5000ms
+        permitted-number-of-calls-in-half-open-state: 2
+        automatic-transition-from-open-to-half-open-enabled: true
+      socialDelivery:
+        sliding-window-size: 5
+        minimum-number-of-calls: 3
+        failure-rate-threshold: 50.0
+        wait-duration-in-open-state: 5000ms
+        permitted-number-of-calls-in-half-open-state: 2
+        automatic-transition-from-open-to-half-open-enabled: true
+  timelimiter:
+    instances:
+      # Longer than the SMTP connect/read timeouts (3s, MailConfig) so the provider's own timeout fires first
+      emailDelivery:
+        timeout-duration: 5s
+        cancel-running-future: true
+      socialDelivery:
+        timeout-duration: 5s
+        cancel-running-future: true
+
+server:
+  port: 8081
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,prometheus
+      base-path: /actuator
+  tracing:
+    sampling:
+      probability: 1.0
+  opentelemetry:
+    tracing:
+      export:
+        otlp:
+          endpoint: ${OTEL_EXPORTER_OTLP_ENDPOINT:http://localhost:4318}/v1/traces
+  otlp:
+    metrics:
+      export:
+        # Metrics are scraped by Prometheus from /actuator/prometheus; Boot 4's OpenTelemetry
+        # starter would otherwise also push them over OTLP to localhost:4318 and log export errors.
+        enabled: false
+  endpoint:
+    health:
+      show-details: always
+      probes:
+        enabled: true
+
+---
+spring:
+  config:
+    activate:
+      on-profile: local
+    # Secrets from the repository's .env file (scripts/init-env.sh); from the repository root or apps/worker
+    import: "optional:file:.env[.properties],optional:file:../../.env[.properties]"
+  datasource:
+    url: jdbc:postgresql://localhost:5432/docpilot
+    username: docpilot
+    password: ${POSTGRES_PASSWORD}
+    driver-class-name: org.postgresql.Driver
+  kafka:
+    bootstrap-servers: localhost:9092
+  # Mailpit from docker-compose (make up-infra); UI on http://localhost:8025
+  mail:
+    host: localhost
+    port: 1025
+
+---
+spring:
+  config:
+    activate:
+      on-profile: docker
+  datasource:
+    url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://postgres:5432/docpilot}
+    username: ${SPRING_DATASOURCE_USERNAME:docpilot}
+    password: ${SPRING_DATASOURCE_PASSWORD}
+    driver-class-name: org.postgresql.Driver
+  kafka:
+    bootstrap-servers: ${SPRING_KAFKA_BOOTSTRAP_SERVERS:kafka:29092}
+
+docpilot:
+  storage:
+    endpoint: ${DOCPILOT_STORAGE_ENDPOINT:http://object-storage:9000}
+    bucket: ${DOCPILOT_STORAGE_BUCKET:docpilot-documents}

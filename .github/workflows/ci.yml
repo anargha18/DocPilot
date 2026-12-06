@@ -1,0 +1,202 @@
+# CI (ADR-0012): every push and pull request runs the backend build with all tests, the web app checks, manifest
+# validation and the end-to-end flow on the Compose stack. Pushes to main also publish the images to GHCR.
+# Actions are pinned to commit SHAs (Dependabot keeps them current).
+name: CI
+
+on:
+  push:
+    branches: [main, redesign]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  backend:
+    name: Backend (build, tests, AI evals)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "25"
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      # Compiles, runs every test (Testcontainers: Postgres, Kafka, Redis, S3 on the runner's Docker), the ArchUnit
+      # rules, the OpenAPI contract test and the AI eval dataset with the mock model (part of check)
+      - name: Build and test
+        run: ./gradlew build --continue
+      - name: Upload test reports
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: backend-test-reports
+          path: |
+            **/build/reports/tests/
+            **/build/test-results/
+            libs/ai/build/reports/evals/
+          retention-days: 7
+
+  web:
+    name: Web app (lint, types, tests, build)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: web/.nvmrc
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+
+  lint:
+    name: Manifests, workflows, scripts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Renders k8s/overlays/* and validates them (Kubernetes + KEDA / Gateway API / External Secrets schemas)
+      - name: Kubernetes manifests
+        run: scripts/k8s-validate.sh
+      - name: Workflows (actionlint)
+        run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.12 -color
+      - name: Shell scripts (shellcheck)
+        run: docker run --rm -v "$PWD:/mnt" -w /mnt koalaman/shellcheck:v0.11.0 --severity=warning scripts/*.sh
+
+  e2e:
+    name: End-to-end (Compose stack, smoke test, Playwright)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      # The smoke test and the browser flow share one client address (see docker-compose.yml)
+      DOCPILOT_RATELIMIT_AUTH_LIMIT: "200"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      # Same images as docker compose would build, with the layer cache shared with the publish job
+      - name: Build API image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          build-args: APP=api
+          tags: docpilot-api:latest
+          load: true
+          cache-from: type=gha,scope=api
+          cache-to: type=gha,scope=api,mode=max
+      - name: Build worker image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          build-args: APP=worker
+          tags: docpilot-worker:latest
+          load: true
+          cache-from: type=gha,scope=worker
+          cache-to: type=gha,scope=worker,mode=max
+      - name: Build web image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: web
+          tags: docpilot-web:latest
+          load: true
+          cache-from: type=gha,scope=web
+          cache-to: type=gha,scope=web,mode=max
+      - name: Start the stack
+        run: |
+          scripts/init-env.sh
+          docker compose up -d --wait --wait-timeout 300
+      - name: Smoke test
+        run: scripts/smoke-test.sh
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: web/.nvmrc
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Browser flow (Playwright)
+        working-directory: web
+        run: |
+          npm ci --no-audit --no-fund
+          npx playwright install --with-deps chromium
+          npm run e2e
+      - name: Collect logs
+        if: failure()
+        run: |
+          mkdir -p e2e-logs
+          # Compose needs .env to read its file even when the stack never started (image build failed)
+          [ -f .env ] || scripts/init-env.sh
+          docker compose ps -a > e2e-logs/ps.txt
+          for s in $(docker compose config --services); do docker compose logs --no-color "$s" > "e2e-logs/$s.log" 2>&1; done
+      - name: Upload logs and Playwright results
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-logs
+          path: |
+            e2e-logs/
+            web/test-results/
+          retention-days: 7
+
+  publish:
+    name: Publish images (GHCR)
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [backend, web, lint, e2e]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    strategy:
+      matrix:
+        include:
+          - image: docpilot-api
+            context: .
+            build-args: APP=api
+            scope: api
+          - image: docpilot-worker
+            context: .
+            build-args: APP=worker
+            scope: worker
+          - image: docpilot-web
+            context: web
+            build-args: ""
+            scope: web
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # Immutable sha-<commit> tags: k8s/overlays/production pins one of them (never a moving tag)
+      - id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/${{ matrix.image }}
+          tags: type=sha,format=short,prefix=sha-
+      - name: Build and push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ matrix.context }}
+          build-args: ${{ matrix.build-args }}
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          provenance: mode=max
+          sbom: true
+          cache-from: type=gha,scope=${{ matrix.scope }}

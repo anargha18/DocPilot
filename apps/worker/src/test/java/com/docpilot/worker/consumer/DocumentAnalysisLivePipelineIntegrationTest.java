@@ -1,0 +1,166 @@
+package com.docpilot.worker.consumer;
+
+import com.docpilot.domain.testsupport.DomainFixtures;
+
+import com.docpilot.worker.support.KafkaTestRecords;
+import com.docpilot.domain.AuditAction;
+import com.docpilot.domain.AuditEvent;
+import com.docpilot.domain.Document;
+import com.docpilot.domain.DocumentAnalysis;
+import com.docpilot.domain.DocumentStatus;
+import com.docpilot.messaging.outbox.OutboxEvent;
+import com.docpilot.messaging.event.DocumentUploadedEvent;
+import com.docpilot.messaging.event.KafkaTopics;
+import com.docpilot.persistence.AuditEventRepository;
+import com.docpilot.persistence.DocumentAnalysisRepository;
+import com.docpilot.persistence.DocumentRepository;
+import com.docpilot.messaging.outbox.OutboxEventRepository;
+import com.docpilot.storage.StorageService;
+import com.docpilot.ai.DocumentEmbeddingService;
+import tools.jackson.databind.ObjectMapper;
+import org.apache.kafka.clients.producer.ProducerRecord;
+import org.apache.kafka.common.header.internals.RecordHeader;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import com.docpilot.storage.testsupport.S3TestContainer;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.kafka.core.KafkaTemplate;
+import org.springframework.context.annotation.Import;
+import com.docpilot.worker.support.WorkerTestcontainers;
+
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
+
+@SpringBootTest(properties = {
+        "spring.jpa.hibernate.ddl-auto=none",
+        "spring.flyway.enabled=true",
+        // Fixture document owner (persistence test fixtures)
+        "spring.flyway.locations=classpath:db/migration,classpath:db/testdata",
+        "spring.ai.vectorstore.type=pgvector",
+        "spring.ai.vectorstore.pgvector.initialize-schema=false",
+        "spring.ai.vectorstore.pgvector.schema-validation=false",
+        "docpilot.ai.mock=true",
+        "docpilot.dummy-consumer.enabled=false",
+        "docpilot.analysis-consumer.enabled=true",
+        "docpilot.outbox.relay.enabled=false"
+})
+@Import({WorkerTestcontainers.class, S3TestContainer.class})
+class DocumentAnalysisLivePipelineIntegrationTest {
+
+    @Autowired
+    private KafkaTemplate<Object, Object> kafkaTemplate;
+
+    @Autowired
+    private DocumentRepository documentRepository;
+
+    @Autowired
+    private DocumentAnalysisRepository documentAnalysisRepository;
+
+    @Autowired
+    private AuditEventRepository auditEventRepository;
+
+    @Autowired
+    private OutboxEventRepository outboxEventRepository;
+
+    @Autowired
+    private StorageService storageService;
+
+    @Autowired
+    private DocumentEmbeddingService embeddingService;
+
+    @Autowired
+    private ObjectMapper objectMapper;
+
+    @Test
+    @DisplayName("DOD Full Pipeline: Upload document to MinIO, consume via Kafka, analyze with Spring AI, chunk & embed into pgvector, verify similarity search")
+    void shouldExecuteFullLiveAnalysisPipeline() throws Exception {
+        UUID eventId = UUID.randomUUID();
+        String filename = "executive_product_launch.txt";
+        String content = """
+                DocPilot Product Announcement: AI Communication Engine v1.0
+                We are thrilled to unveil DocPilot 1.0, enabling enterprise organizations
+                to turn raw documents into highly targeted social media posts and executive emails.
+                Key highlights:
+                - Automated RAG semantic chunking with PostgreSQL pgvector
+                - Event-driven asynchronous messaging using Apache Kafka
+                - Full audit trail and transactional outbox reliability
+                Deployment is scheduled for October 2026 across all client clusters.
+                """;
+
+        // 1. Upload to MinIO object storage
+        String storageKey = storageService.upload(filename, content.getBytes(StandardCharsets.UTF_8), "text/plain");
+        assertThat(storageKey).isNotBlank();
+
+        // 2. Persist Document in UPLOADED status
+        Document doc = Document.uploaded(DomainFixtures.FIXTURE_OWNER_ID, filename, storageKey, "text/plain", (long) content.length(), null, null);
+        doc = documentRepository.save(doc);
+        UUID docId = doc.getId();
+
+        // 3. Emit DocumentUploadedEvent to Kafka topic
+        DocumentUploadedEvent event = DocumentUploadedEvent.builder()
+                .documentId(docId)
+                .filename(filename)
+                .storageKey(storageKey)
+                .contentType("text/plain")
+                .fileSize(doc.getFileSize())
+                .uploadTimestamp(doc.getCreatedAt())
+                .eventId(eventId)
+                .build();
+
+        String payload = objectMapper.writeValueAsString(event);
+        ProducerRecord<Object, Object> record = new ProducerRecord<>(
+                KafkaTopics.DOCUMENT_UPLOADED,
+                docId.toString(),
+                payload
+        );
+        record.headers().add(new RecordHeader("X-Event-Id", eventId.toString().getBytes(StandardCharsets.UTF_8)));
+
+        kafkaTemplate.send(KafkaTestRecords.copyOf(record)).get(5, TimeUnit.SECONDS);
+
+        // 4. Await consumer processing: UPLOADED -> ANALYZING -> ANALYZED
+        await().atMost(Duration.ofSeconds(15)).untilAsserted(() -> {
+            Optional<DocumentAnalysis> analysisOpt = documentAnalysisRepository.findByDocumentId(docId);
+            assertThat(analysisOpt).isPresent();
+
+            DocumentAnalysis analysis = analysisOpt.get();
+            assertThat(analysis.getSummary()).isNotBlank();
+            assertThat(analysis.getExtractedContext()).isNotBlank();
+            assertThat(analysis.getCategory()).isNotBlank();
+            assertThat(analysis.getRawExtractionJson()).contains("summary");
+
+            Document updatedDoc = documentRepository.findById(docId).orElseThrow();
+            assertThat(updatedDoc.getStatus()).isEqualTo(DocumentStatus.READY);
+        });
+
+        // 5. Verify ActivityLog
+        List<AuditEvent> logs = auditEventRepository.findByDocumentIdOrderByIdAsc(docId);
+        assertThat(logs).isNotEmpty();
+        assertThat(logs).anyMatch(l -> l.getAction() == AuditAction.DOCUMENT_ANALYZED);
+
+        // 6. Verify OutboxEvent for document.analyzed
+        List<OutboxEvent> outboxEvents = outboxEventRepository.findAll();
+        assertThat(outboxEvents).anyMatch(oe ->
+                KafkaTopics.DOCUMENT_ANALYZED.equals(oe.getEventType()) &&
+                        docId.toString().equals(oe.getAggregateId())
+        );
+
+        // 7. Verify RAG similarity search against pgvector
+        List<org.springframework.ai.document.Document> searchResults = embeddingService.similaritySearch(
+                "DocPilot Product Announcement RAG pgvector",
+                3
+        );
+        assertThat(searchResults).isNotEmpty();
+        org.springframework.ai.document.Document topMatch = searchResults.get(0);
+        assertThat(topMatch.getText()).contains("DocPilot");
+        assertThat(topMatch.getMetadata()).containsKey("documentId");
+    }
+}

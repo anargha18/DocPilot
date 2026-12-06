@@ -1,0 +1,1702 @@
+{
+  "openapi" : "3.1.0",
+  "info" : {
+    "contact" : {
+      "email" : "engineering@docpilot.internal",
+      "name" : "DocPilot Engineering Team"
+    },
+    "description" : "### DocPilot — AI-Assisted Organizational Communication Platform\n\nDocPilot is an event-driven platform that transforms organizational documents into ready-to-use communications:\n- **AI Document Analysis & RAG**: Extracts key facts, identifies organizational context, and indexes embeddings into PostgreSQL with pgvector.\n- **AI Content Generation**: Generates contextual Emails and Social Media posts grounded in source documents.\n- **Review & Approval**: Supports exactly one round of user edits and requires explicit approval before dispatch.\n- **Reliable Execution**: Asynchronous dispatch via Kafka with Transactional Outbox, idempotency, and Dead Letter Queue management.\n",
+    "license" : {
+      "name" : "Apache 2.0",
+      "url" : "https://www.apache.org/licenses/LICENSE-2.0"
+    },
+    "title" : "DocPilot REST API",
+    "version" : "1.0.0"
+  },
+  "servers" : [ {
+    "description" : "Local Development Server",
+    "url" : "http://localhost:8080"
+  }, {
+    "description" : "Current Server Context",
+    "url" : "/"
+  } ],
+  "security" : [ {
+    "BearerAuth" : [ ]
+  } ],
+  "tags" : [ {
+    "description" : "Dead Letter Queue inspection and replay operations (Requires ROLE_ADMIN)",
+    "name" : "Admin DLQ Management"
+  }, {
+    "description" : "Upload, status, live events and audit history of the caller's documents",
+    "name" : "Documents"
+  }, {
+    "description" : "Accounts, login, token refresh (rotating HttpOnly cookie) and logout",
+    "name" : "Authentication"
+  }, {
+    "description" : "Asynchronous generation, single edit, approval and delivery status. Only the owner of the document sees its communications (others get 404).",
+    "name" : "Communications"
+  }, {
+    "description" : "System health, diagnostics, and liveness probes",
+    "name" : "System"
+  }, {
+    "description" : "Model calls, tokens, cost and failures (requires ROLE_ADMIN)",
+    "name" : "Admin AI usage"
+  } ],
+  "paths" : {
+    "/api/v1/admin/ai-usage" : {
+      "get" : {
+        "description" : "Totals per operation and model from ai_invocations, plus the most recent failed calls.",
+        "operationId" : "usage",
+        "parameters" : [ {
+          "description" : "Period in days, 1 to 90 (default 7)",
+          "in" : "query",
+          "name" : "days",
+          "required" : false,
+          "schema" : {
+            "type" : "integer",
+            "format" : "int32",
+            "default" : 7
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/AiUsageResponse"
+                }
+              }
+            },
+            "description" : "OK"
+          }
+        },
+        "security" : [ {
+          "BearerAuth" : [ ]
+        } ],
+        "summary" : "AI usage over the last days",
+        "tags" : [ "Admin AI usage" ]
+      }
+    },
+    "/api/v1/admin/dlq/messages" : {
+      "get" : {
+        "description" : "Reads uncommitted messages from a Kafka DLQ topic without committing offsets or altering queue state.",
+        "operationId" : "inspectMessages",
+        "parameters" : [ {
+          "description" : "Kafka DLQ topic name (e.g. document.uploaded.dlq, communication.approved.dlq)",
+          "in" : "query",
+          "name" : "topic",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "description" : "Maximum number of records to return (default: 50)",
+          "in" : "query",
+          "name" : "max",
+          "required" : false,
+          "schema" : {
+            "type" : "integer",
+            "format" : "int32",
+            "default" : 50
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "type" : "array",
+                  "items" : {
+                    "$ref" : "#/components/schemas/DlqMessageDto"
+                  }
+                }
+              }
+            },
+            "description" : "Messages successfully retrieved from DLQ"
+          },
+          "400" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description" : "Invalid DLQ topic specified"
+          },
+          "403" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description" : "Forbidden - Requires ROLE_ADMIN"
+          }
+        },
+        "security" : [ {
+          "BearerAuth" : [ ]
+        } ],
+        "summary" : "Inspect Dead Letter Queue messages",
+        "tags" : [ "Admin DLQ Management" ]
+      }
+    },
+    "/api/v1/admin/dlq/replay" : {
+      "post" : {
+        "description" : "Re-publishes messages from a DLQ topic back into the main processing topic and resets idempotency records to allow safe reprocessing.",
+        "operationId" : "replayMessages",
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/ReplayDlqRequest"
+              }
+            }
+          },
+          "required" : true
+        },
+        "responses" : {
+          "200" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/DlqReplayResponse"
+                }
+              }
+            },
+            "description" : "Messages replayed successfully"
+          },
+          "400" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description" : "Invalid request payload or topic"
+          },
+          "403" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description" : "Forbidden - Requires ROLE_ADMIN"
+          }
+        },
+        "security" : [ {
+          "BearerAuth" : [ ]
+        } ],
+        "summary" : "Replay messages from Dead Letter Queue",
+        "tags" : [ "Admin DLQ Management" ]
+      }
+    },
+    "/api/v1/auth/login" : {
+      "post" : {
+        "description" : "Returns a short-lived access token (use as `Authorization: Bearer <token>`) and sets the refresh token as an HttpOnly cookie scoped to /api/v1/auth.",
+        "operationId" : "login",
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/LoginRequest"
+              }
+            }
+          },
+          "required" : true
+        },
+        "responses" : {
+          "200" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/AuthResponse"
+                }
+              }
+            },
+            "description" : "Logged in"
+          },
+          "401" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description" : "Invalid email or password"
+          },
+          "429" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description" : "Too many attempts"
+          }
+        },
+        "security" : [ ],
+        "summary" : "Log in",
+        "tags" : [ "Authentication" ]
+      }
+    },
+    "/api/v1/auth/logout" : {
+      "post" : {
+        "description" : "Revokes the session of the refresh token cookie and clears it. Access tokens already issued stay valid until they expire (at most 15 minutes by default).",
+        "operationId" : "logout",
+        "responses" : {
+          "204" : {
+            "description" : "Logged out"
+          }
+        },
+        "security" : [ ],
+        "summary" : "Log out",
+        "tags" : [ "Authentication" ]
+      }
+    },
+    "/api/v1/auth/me" : {
+      "get" : {
+        "operationId" : "me",
+        "responses" : {
+          "200" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/UserResponse"
+                }
+              }
+            },
+            "description" : "The authenticated account"
+          },
+          "401" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description" : "Missing or expired access token"
+          }
+        },
+        "security" : [ {
+          "BearerAuth" : [ ]
+        } ],
+        "summary" : "Current user",
+        "tags" : [ "Authentication" ]
+      }
+    },
+    "/api/v1/auth/refresh" : {
+      "post" : {
+        "description" : "Reads the refresh token cookie, rotates it (the old one stops working) and returns a new access token. Reusing an old refresh token ends the whole session.",
+        "operationId" : "refresh",
+        "responses" : {
+          "200" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "type" : "object"
+                }
+              }
+            },
+            "description" : "New tokens"
+          },
+          "401" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description" : "Missing, expired, revoked or reused refresh token"
+          }
+        },
+        "security" : [ ],
+        "summary" : "Refresh the access token",
+        "tags" : [ "Authentication" ]
+      }
+    },
+    "/api/v1/auth/register" : {
+      "post" : {
+        "description" : "Creates a USER account. Password: 12 to 72 bytes.",
+        "operationId" : "register",
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/RegisterRequest"
+              }
+            }
+          },
+          "required" : true
+        },
+        "responses" : {
+          "201" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/UserResponse"
+                }
+              }
+            },
+            "description" : "Created"
+          },
+          "400" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description" : "Invalid email or password policy violated"
+          },
+          "403" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description" : "Registration is disabled"
+          },
+          "409" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description" : "Email already registered"
+          },
+          "429" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description" : "Too many requests from this address"
+          }
+        },
+        "security" : [ ],
+        "summary" : "Register an account",
+        "tags" : [ "Authentication" ]
+      }
+    },
+    "/api/v1/communications/{id}" : {
+      "get" : {
+        "operationId" : "getCommunication",
+        "parameters" : [ {
+          "in" : "path",
+          "name" : "id",
+          "required" : true,
+          "schema" : {
+            "type" : "string",
+            "format" : "uuid"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/CommunicationResponse"
+                }
+              }
+            },
+            "description" : "OK"
+          }
+        },
+        "security" : [ {
+          "BearerAuth" : [ ]
+        } ],
+        "summary" : "Get a communication",
+        "tags" : [ "Communications" ]
+      },
+      "patch" : {
+        "operationId" : "editCommunication",
+        "parameters" : [ {
+          "in" : "path",
+          "name" : "id",
+          "required" : true,
+          "schema" : {
+            "type" : "string",
+            "format" : "uuid"
+          }
+        } ],
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/EditCommunicationRequest"
+              }
+            }
+          }
+        },
+        "responses" : {
+          "200" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/CommunicationResponse"
+                }
+              }
+            },
+            "description" : "Edited"
+          },
+          "400" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description" : "Blank or over the 280-character social limit"
+          },
+          "409" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description" : "Already edited, or not a DRAFT"
+          }
+        },
+        "security" : [ {
+          "BearerAuth" : [ ]
+        } ],
+        "summary" : "Edit a draft (once)",
+        "tags" : [ "Communications" ]
+      }
+    },
+    "/api/v1/communications/{id}/approve" : {
+      "post" : {
+        "description" : "Queues delivery (communication.approved).",
+        "operationId" : "approveCommunication",
+        "parameters" : [ {
+          "in" : "path",
+          "name" : "id",
+          "required" : true,
+          "schema" : {
+            "type" : "string",
+            "format" : "uuid"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/CommunicationResponse"
+                }
+              }
+            },
+            "description" : "Approved"
+          },
+          "409" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description" : "Not a DRAFT"
+          }
+        },
+        "security" : [ {
+          "BearerAuth" : [ ]
+        } ],
+        "summary" : "Approve a draft",
+        "tags" : [ "Communications" ]
+      }
+    },
+    "/api/v1/communications/{id}/reject" : {
+      "post" : {
+        "operationId" : "rejectCommunication",
+        "parameters" : [ {
+          "in" : "path",
+          "name" : "id",
+          "required" : true,
+          "schema" : {
+            "type" : "string",
+            "format" : "uuid"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/CommunicationResponse"
+                }
+              }
+            },
+            "description" : "Rejected"
+          },
+          "409" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description" : "Not a DRAFT"
+          }
+        },
+        "security" : [ {
+          "BearerAuth" : [ ]
+        } ],
+        "summary" : "Reject a draft",
+        "tags" : [ "Communications" ]
+      }
+    },
+    "/api/v1/communications/{id}/retry" : {
+      "post" : {
+        "description" : "Only after generation failed for good (GENERATION_FAILED).",
+        "operationId" : "retryGeneration",
+        "parameters" : [ {
+          "in" : "path",
+          "name" : "id",
+          "required" : true,
+          "schema" : {
+            "type" : "string",
+            "format" : "uuid"
+          }
+        } ],
+        "responses" : {
+          "202" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/CommunicationResponse"
+                }
+              }
+            },
+            "description" : "Requested again"
+          },
+          "409" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description" : "Not in GENERATION_FAILED"
+          }
+        },
+        "security" : [ {
+          "BearerAuth" : [ ]
+        } ],
+        "summary" : "Retry generation",
+        "tags" : [ "Communications" ]
+      }
+    },
+    "/api/v1/communications/{id}/revisions" : {
+      "get" : {
+        "description" : "Revision 1 is generated, revision 2 the user's single edit.",
+        "operationId" : "getRevisions",
+        "parameters" : [ {
+          "in" : "path",
+          "name" : "id",
+          "required" : true,
+          "schema" : {
+            "type" : "string",
+            "format" : "uuid"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "type" : "array",
+                  "items" : {
+                    "$ref" : "#/components/schemas/CommunicationRevisionResponse"
+                  }
+                }
+              }
+            },
+            "description" : "OK"
+          }
+        },
+        "security" : [ {
+          "BearerAuth" : [ ]
+        } ],
+        "summary" : "List revisions",
+        "tags" : [ "Communications" ]
+      }
+    },
+    "/api/v1/documents" : {
+      "get" : {
+        "description" : "Newest first, paginated (size 1-100, default 20).",
+        "operationId" : "listDocuments",
+        "parameters" : [ {
+          "in" : "query",
+          "name" : "page",
+          "required" : false,
+          "schema" : {
+            "type" : "integer",
+            "format" : "int32",
+            "default" : 0
+          }
+        }, {
+          "in" : "query",
+          "name" : "size",
+          "required" : false,
+          "schema" : {
+            "type" : "integer",
+            "format" : "int32",
+            "default" : 20
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/PageResponseDocumentResponse"
+                }
+              }
+            },
+            "description" : "OK"
+          }
+        },
+        "security" : [ {
+          "BearerAuth" : [ ]
+        } ],
+        "summary" : "List my documents",
+        "tags" : [ "Documents" ]
+      },
+      "post" : {
+        "description" : "Stores the file in object storage and queues it for asynchronous analysis. The type is detected from the content (PDF, DOCX or plain text); the client's Content-Type is ignored.",
+        "operationId" : "uploadDocument",
+        "requestBody" : {
+          "content" : {
+            "multipart/form-data" : {
+              "schema" : {
+                "type" : "object",
+                "properties" : {
+                  "file" : {
+                    "type" : "string",
+                    "format" : "binary"
+                  }
+                },
+                "required" : [ "file" ]
+              }
+            }
+          }
+        },
+        "responses" : {
+          "201" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/DocumentResponse"
+                }
+              }
+            },
+            "description" : "Uploaded; status UPLOADED"
+          },
+          "400" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description" : "Empty file"
+          },
+          "413" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description" : "File larger than the configured maximum (10 MB)"
+          },
+          "415" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description" : "Not a PDF, DOCX or plain text file"
+          },
+          "429" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description" : "Upload rate limit reached"
+          },
+          "503" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description" : "Object storage unavailable; nothing was stored"
+          }
+        },
+        "security" : [ {
+          "BearerAuth" : [ ]
+        } ],
+        "summary" : "Upload a document",
+        "tags" : [ "Documents" ]
+      }
+    },
+    "/api/v1/documents/{id}" : {
+      "get" : {
+        "operationId" : "getDocument",
+        "parameters" : [ {
+          "description" : "Document id",
+          "in" : "path",
+          "name" : "id",
+          "required" : true,
+          "schema" : {
+            "type" : "string",
+            "format" : "uuid"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/DocumentResponse"
+                }
+              }
+            },
+            "description" : "Found"
+          },
+          "404" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description" : "Not found, or owned by another user"
+          }
+        },
+        "security" : [ {
+          "BearerAuth" : [ ]
+        } ],
+        "summary" : "Get a document",
+        "tags" : [ "Documents" ]
+      }
+    },
+    "/api/v1/documents/{id}/activities" : {
+      "get" : {
+        "description" : "Who did what, when, to the document and its communications (oldest first).",
+        "operationId" : "getActivityHistory",
+        "parameters" : [ {
+          "in" : "path",
+          "name" : "id",
+          "required" : true,
+          "schema" : {
+            "type" : "string",
+            "format" : "uuid"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "type" : "array",
+                  "items" : {
+                    "$ref" : "#/components/schemas/AuditEventResponse"
+                  }
+                }
+              }
+            },
+            "description" : "Audit events"
+          },
+          "404" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description" : "Document not found"
+          }
+        },
+        "security" : [ {
+          "BearerAuth" : [ ]
+        } ],
+        "summary" : "Audit trail of a document",
+        "tags" : [ "Documents" ]
+      }
+    },
+    "/api/v1/documents/{id}/analysis" : {
+      "get" : {
+        "description" : "Summary, category and key facts.",
+        "operationId" : "getAnalysis",
+        "parameters" : [ {
+          "in" : "path",
+          "name" : "id",
+          "required" : true,
+          "schema" : {
+            "type" : "string",
+            "format" : "uuid"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/DocumentAnalysisResponse"
+                }
+              }
+            },
+            "description" : "Analysis"
+          },
+          "404" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description" : "Document not found, or not analysed yet"
+          }
+        },
+        "security" : [ {
+          "BearerAuth" : [ ]
+        } ],
+        "summary" : "AI analysis of a document",
+        "tags" : [ "Documents" ]
+      }
+    },
+    "/api/v1/documents/{id}/communications" : {
+      "get" : {
+        "operationId" : "getCommunicationsForDocument",
+        "parameters" : [ {
+          "in" : "path",
+          "name" : "id",
+          "required" : true,
+          "schema" : {
+            "type" : "string",
+            "format" : "uuid"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "type" : "array",
+                  "items" : {
+                    "$ref" : "#/components/schemas/CommunicationResponse"
+                  }
+                }
+              }
+            },
+            "description" : "OK"
+          }
+        },
+        "security" : [ {
+          "BearerAuth" : [ ]
+        } ],
+        "summary" : "List the communications of a document",
+        "tags" : [ "Communications" ]
+      },
+      "post" : {
+        "description" : "Queues generation of an EMAIL or SOCIAL draft and returns immediately (202, status REQUESTED). The worker generates the text; follow progress via GET /communications/{id} or the document's event stream.",
+        "operationId" : "requestCommunication",
+        "parameters" : [ {
+          "in" : "path",
+          "name" : "id",
+          "required" : true,
+          "schema" : {
+            "type" : "string",
+            "format" : "uuid"
+          }
+        } ],
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/CreateCommunicationRequest"
+              }
+            }
+          },
+          "required" : true
+        },
+        "responses" : {
+          "202" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/CommunicationResponse"
+                }
+              }
+            },
+            "description" : "Requested"
+          },
+          "400" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description" : "Invalid request"
+          },
+          "404" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description" : "Document not found"
+          },
+          "409" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description" : "Document is not READY"
+          }
+        },
+        "security" : [ {
+          "BearerAuth" : [ ]
+        } ],
+        "summary" : "Request a communication",
+        "tags" : [ "Communications" ]
+      }
+    },
+    "/api/v1/documents/{id}/events" : {
+      "get" : {
+        "description" : "First event 'snapshot' (document + communications), then one event per status change, named after the Kafka topic (document.analyzed, communication.generated, ...). Heartbeat comments every 15 s. Needs the access token in the Authorization header: browsers must use a fetch-based SSE client (EventSource cannot send headers).",
+        "operationId" : "streamEvents",
+        "parameters" : [ {
+          "in" : "path",
+          "name" : "id",
+          "required" : true,
+          "schema" : {
+            "type" : "string",
+            "format" : "uuid"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "content" : {
+              "text/event-stream" : {
+                "schema" : {
+                  "type" : "string",
+                  "description" : "text/event-stream"
+                }
+              }
+            },
+            "description" : "text/event-stream"
+          },
+          "404" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description" : "Document not found"
+          }
+        },
+        "security" : [ {
+          "BearerAuth" : [ ]
+        } ],
+        "summary" : "Live status events (Server-Sent Events)",
+        "tags" : [ "Documents" ]
+      }
+    },
+    "/api/v1/ping" : {
+      "get" : {
+        "description" : "Lightweight diagnostic probe returning service availability and timestamp.",
+        "operationId" : "ping",
+        "responses" : {
+          "200" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "type" : "string",
+                  "example" : {
+                    "app" : "DocPilot API",
+                    "status" : "UP",
+                    "timestamp" : "2026-10-25T12:00:00Z"
+                  }
+                }
+              }
+            },
+            "description" : "Service is up and operational"
+          }
+        },
+        "summary" : "System ping",
+        "tags" : [ "System" ]
+      }
+    }
+  },
+  "components" : {
+    "schemas" : {
+      "AiFailedCall" : {
+        "type" : "object",
+        "properties" : {
+          "at" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "documentId" : {
+            "type" : [ "string", "null" ],
+            "format" : "uuid"
+          },
+          "error" : {
+            "type" : [ "string", "null" ]
+          },
+          "model" : {
+            "type" : [ "string", "null" ]
+          },
+          "operation" : {
+            "type" : "string",
+            "enum" : [ "ANALYSIS", "ANALYSIS_SECTION", "ANALYSIS_MERGE", "EMAIL_GENERATION", "SOCIAL_GENERATION" ]
+          },
+          "promptVersion" : {
+            "type" : "string"
+          }
+        },
+        "required" : [ "at", "documentId", "error", "model", "operation", "promptVersion" ]
+      },
+      "AiOperationUsage" : {
+        "type" : "object",
+        "properties" : {
+          "avgLatencyMs" : {
+            "type" : "number",
+            "format" : "double"
+          },
+          "calls" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "costUsd" : {
+            "type" : [ "number", "null" ]
+          },
+          "failures" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "model" : {
+            "type" : [ "string", "null" ]
+          },
+          "operation" : {
+            "type" : "string",
+            "enum" : [ "ANALYSIS", "ANALYSIS_SECTION", "ANALYSIS_MERGE", "EMAIL_GENERATION", "SOCIAL_GENERATION" ]
+          },
+          "tokensIn" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "tokensOut" : {
+            "type" : "integer",
+            "format" : "int64"
+          }
+        },
+        "required" : [ "avgLatencyMs", "calls", "costUsd", "failures", "model", "operation", "tokensIn", "tokensOut" ]
+      },
+      "AiUsageResponse" : {
+        "type" : "object",
+        "properties" : {
+          "byOperation" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/AiOperationUsage"
+            }
+          },
+          "failedCalls" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "recentFailures" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/AiFailedCall"
+            }
+          },
+          "since" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "tokensIn" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "tokensOut" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "totalCalls" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "totalCostUsd" : {
+            "type" : "number"
+          },
+          "unpricedCalls" : {
+            "type" : "integer",
+            "format" : "int64"
+          }
+        },
+        "required" : [ "byOperation", "failedCalls", "recentFailures", "since", "tokensIn", "tokensOut", "totalCalls", "totalCostUsd", "unpricedCalls" ]
+      },
+      "AnalysisProvenance" : {
+        "type" : "object",
+        "properties" : {
+          "costUsd" : {
+            "type" : [ "number", "null" ]
+          },
+          "latencyMs" : {
+            "type" : [ "integer", "null" ],
+            "format" : "int64"
+          },
+          "model" : {
+            "type" : [ "string", "null" ]
+          },
+          "promptVersion" : {
+            "type" : [ "string", "null" ]
+          },
+          "sectionCount" : {
+            "type" : [ "integer", "null" ],
+            "format" : "int32"
+          },
+          "strategy" : {
+            "type" : [ "string", "null" ]
+          },
+          "tokensIn" : {
+            "type" : [ "integer", "null" ],
+            "format" : "int32"
+          },
+          "tokensOut" : {
+            "type" : [ "integer", "null" ],
+            "format" : "int32"
+          }
+        },
+        "required" : [ "costUsd", "latencyMs", "model", "promptVersion", "sectionCount", "strategy", "tokensIn", "tokensOut" ]
+      },
+      "AuditEventResponse" : {
+        "type" : "object",
+        "properties" : {
+          "action" : {
+            "type" : "string",
+            "enum" : [ "DOCUMENT_UPLOADED", "DOCUMENT_ANALYZED", "DOCUMENT_ANALYSIS_FAILED", "COMMUNICATION_REQUESTED", "COMMUNICATION_GENERATED", "COMMUNICATION_GENERATION_FAILED", "COMMUNICATION_EDITED", "COMMUNICATION_APPROVED", "COMMUNICATION_REJECTED", "COMMUNICATION_SENT", "COMMUNICATION_DELIVERY_FAILED" ]
+          },
+          "actor" : {
+            "type" : "string"
+          },
+          "details" : {
+            "type" : "object",
+            "additionalProperties" : true,
+            "description" : "Free-form JSON object"
+          },
+          "documentId" : {
+            "type" : "string",
+            "format" : "uuid"
+          },
+          "entityId" : {
+            "type" : "string",
+            "format" : "uuid"
+          },
+          "entityType" : {
+            "type" : "string",
+            "enum" : [ "DOCUMENT", "COMMUNICATION" ]
+          },
+          "id" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "occurredAt" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "summary" : {
+            "type" : [ "string", "null" ]
+          }
+        },
+        "required" : [ "action", "actor", "details", "documentId", "entityId", "entityType", "id", "occurredAt", "summary" ]
+      },
+      "AuthResponse" : {
+        "type" : "object",
+        "properties" : {
+          "accessToken" : {
+            "type" : "string"
+          },
+          "expiresIn" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "tokenType" : {
+            "type" : "string"
+          },
+          "user" : {
+            "$ref" : "#/components/schemas/UserResponse"
+          }
+        },
+        "required" : [ "accessToken", "expiresIn", "tokenType", "user" ]
+      },
+      "CitationResponse" : {
+        "type" : "object",
+        "properties" : {
+          "chunkIndex" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "quote" : {
+            "type" : "string"
+          },
+          "sourceId" : {
+            "type" : "string"
+          },
+          "verified" : {
+            "type" : "boolean"
+          }
+        },
+        "required" : [ "chunkIndex", "quote", "sourceId", "verified" ]
+      },
+      "CommunicationResponse" : {
+        "type" : "object",
+        "properties" : {
+          "approvedAt" : {
+            "type" : [ "string", "null" ],
+            "format" : "date-time"
+          },
+          "approvedBy" : {
+            "type" : [ "string", "null" ],
+            "format" : "uuid"
+          },
+          "body" : {
+            "type" : [ "string", "null" ]
+          },
+          "citations" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/CitationResponse"
+            }
+          },
+          "correlationId" : {
+            "type" : [ "string", "null" ]
+          },
+          "createdAt" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "deliveryAttempts" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "deliverySimulated" : {
+            "type" : "boolean"
+          },
+          "destination" : {
+            "type" : [ "string", "null" ]
+          },
+          "documentId" : {
+            "type" : "string",
+            "format" : "uuid"
+          },
+          "editCount" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "externalId" : {
+            "type" : [ "string", "null" ]
+          },
+          "failureReason" : {
+            "type" : [ "string", "null" ]
+          },
+          "id" : {
+            "type" : "string",
+            "format" : "uuid"
+          },
+          "model" : {
+            "type" : [ "string", "null" ]
+          },
+          "promptVersion" : {
+            "type" : [ "string", "null" ]
+          },
+          "sentAt" : {
+            "type" : [ "string", "null" ],
+            "format" : "date-time"
+          },
+          "status" : {
+            "type" : "string",
+            "enum" : [ "REQUESTED", "GENERATING", "GENERATION_FAILED", "DRAFT", "APPROVED", "REJECTED", "SENDING", "SENT", "FAILED" ]
+          },
+          "subject" : {
+            "type" : [ "string", "null" ]
+          },
+          "type" : {
+            "type" : "string",
+            "enum" : [ "EMAIL", "SOCIAL" ]
+          },
+          "updatedAt" : {
+            "type" : "string",
+            "format" : "date-time"
+          }
+        },
+        "required" : [ "approvedAt", "approvedBy", "body", "citations", "correlationId", "createdAt", "deliveryAttempts", "deliverySimulated", "destination", "documentId", "editCount", "externalId", "failureReason", "id", "model", "promptVersion", "sentAt", "status", "subject", "type", "updatedAt" ]
+      },
+      "CommunicationRevisionResponse" : {
+        "type" : "object",
+        "properties" : {
+          "body" : {
+            "type" : "string"
+          },
+          "createdAt" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "revisionNumber" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "source" : {
+            "type" : "string",
+            "enum" : [ "GENERATED", "USER_EDIT" ]
+          },
+          "subject" : {
+            "type" : [ "string", "null" ]
+          }
+        },
+        "required" : [ "body", "createdAt", "revisionNumber", "source", "subject" ]
+      },
+      "CreateCommunicationRequest" : {
+        "type" : "object",
+        "properties" : {
+          "targetPlatform" : {
+            "type" : "string"
+          },
+          "tone" : {
+            "type" : "string"
+          },
+          "type" : {
+            "type" : "string",
+            "enum" : [ "EMAIL", "SOCIAL" ]
+          }
+        },
+        "required" : [ "type" ]
+      },
+      "DlqMessageDto" : {
+        "type" : "object",
+        "properties" : {
+          "headers" : {
+            "type" : "object",
+            "additionalProperties" : {
+              "type" : "string"
+            }
+          },
+          "key" : {
+            "type" : "string"
+          },
+          "offset" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "partition" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "payload" : {
+            "type" : "string"
+          },
+          "timestamp" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "topic" : {
+            "type" : "string"
+          }
+        }
+      },
+      "DlqReplayResponse" : {
+        "type" : "object",
+        "properties" : {
+          "dlqTopic" : {
+            "type" : "string"
+          },
+          "replayedCount" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "status" : {
+            "type" : "string"
+          },
+          "targetTopic" : {
+            "type" : "string"
+          }
+        },
+        "required" : [ "dlqTopic", "replayedCount", "status", "targetTopic" ]
+      },
+      "DocumentAnalysisResponse" : {
+        "type" : "object",
+        "properties" : {
+          "analyzedAt" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "category" : {
+            "type" : [ "string", "null" ]
+          },
+          "keyFacts" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string"
+            }
+          },
+          "provenance" : {
+            "oneOf" : [ {
+              "$ref" : "#/components/schemas/AnalysisProvenance"
+            }, {
+              "type" : "null"
+            } ]
+          },
+          "summary" : {
+            "type" : "string"
+          }
+        },
+        "required" : [ "analyzedAt", "category", "keyFacts", "provenance", "summary" ]
+      },
+      "DocumentResponse" : {
+        "type" : "object",
+        "properties" : {
+          "checksumSha256" : {
+            "type" : [ "string", "null" ]
+          },
+          "contentType" : {
+            "type" : "string"
+          },
+          "correlationId" : {
+            "type" : [ "string", "null" ]
+          },
+          "createdAt" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "failureReason" : {
+            "type" : [ "string", "null" ]
+          },
+          "fileSize" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "filename" : {
+            "type" : "string"
+          },
+          "id" : {
+            "type" : "string",
+            "format" : "uuid"
+          },
+          "status" : {
+            "type" : "string",
+            "enum" : [ "UPLOADED", "PROCESSING", "READY", "FAILED" ]
+          },
+          "updatedAt" : {
+            "type" : "string",
+            "format" : "date-time"
+          }
+        },
+        "required" : [ "checksumSha256", "contentType", "correlationId", "createdAt", "failureReason", "fileSize", "filename", "id", "status", "updatedAt" ]
+      },
+      "EditCommunicationRequest" : {
+        "type" : "object",
+        "properties" : {
+          "body" : {
+            "type" : "string"
+          },
+          "subject" : {
+            "type" : "string"
+          }
+        }
+      },
+      "ErrorResponse" : {
+        "type" : "object",
+        "description" : "Body of every error response",
+        "properties" : {
+          "error" : {
+            "type" : "string",
+            "description" : "HTTP reason phrase or error category"
+          },
+          "message" : {
+            "type" : "string",
+            "description" : "Safe, human-readable message"
+          },
+          "status" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "timestamp" : {
+            "type" : "string",
+            "format" : "date-time"
+          }
+        },
+        "required" : [ "error", "message", "status", "timestamp" ]
+      },
+      "LoginRequest" : {
+        "type" : "object",
+        "properties" : {
+          "email" : {
+            "type" : "string",
+            "maxLength" : 320,
+            "minLength" : 0
+          },
+          "password" : {
+            "type" : "string",
+            "maxLength" : 256,
+            "minLength" : 0
+          }
+        },
+        "required" : [ "email", "password" ]
+      },
+      "PageResponseDocumentResponse" : {
+        "type" : "object",
+        "properties" : {
+          "items" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/DocumentResponse"
+            }
+          },
+          "page" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "size" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "totalElements" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "totalPages" : {
+            "type" : "integer",
+            "format" : "int32"
+          }
+        },
+        "required" : [ "items", "page", "size", "totalElements", "totalPages" ]
+      },
+      "RegisterRequest" : {
+        "type" : "object",
+        "properties" : {
+          "displayName" : {
+            "type" : "string",
+            "maxLength" : 100,
+            "minLength" : 0
+          },
+          "email" : {
+            "type" : "string",
+            "format" : "email",
+            "maxLength" : 320,
+            "minLength" : 0
+          },
+          "password" : {
+            "type" : "string",
+            "maxLength" : 256,
+            "minLength" : 0
+          }
+        },
+        "required" : [ "email", "password" ]
+      },
+      "ReplayDlqRequest" : {
+        "type" : "object",
+        "properties" : {
+          "maxRecords" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "targetTopic" : {
+            "type" : "string"
+          },
+          "topic" : {
+            "type" : "string",
+            "minLength" : 1
+          }
+        },
+        "required" : [ "topic" ]
+      },
+      "UserResponse" : {
+        "type" : "object",
+        "properties" : {
+          "createdAt" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "displayName" : {
+            "type" : [ "string", "null" ]
+          },
+          "email" : {
+            "type" : "string"
+          },
+          "id" : {
+            "type" : "string",
+            "format" : "uuid"
+          },
+          "role" : {
+            "type" : "string",
+            "enum" : [ "USER", "ADMIN" ]
+          },
+          "roles" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string"
+            }
+          }
+        },
+        "required" : [ "createdAt", "displayName", "email", "id", "role", "roles" ]
+      }
+    },
+    "securitySchemes" : {
+      "BearerAuth" : {
+        "bearerFormat" : "JWT",
+        "description" : "Access token from `POST /api/v1/auth/login` (valid 15 minutes; renew with `POST /api/v1/auth/refresh`, which uses the refresh cookie)",
+        "name" : "BearerAuth",
+        "scheme" : "bearer",
+        "type" : "http"
+      }
+    }
+  }
+}

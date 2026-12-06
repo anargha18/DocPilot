@@ -1,0 +1,15 @@
+# Plain HTTP listener on Envoy Gateway's class "eg" (k8s/kind/gatewayclass.yaml). The route accepts any host name,
+# so http://localhost:<port> through kubectl port-forward works.
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: docpilot
+spec:
+  gatewayClassName: eg
+  listeners:
+    - name: http
+      protocol: HTTP
+      port: 80
+      allowedRoutes:
+        namespaces:
+          from: Same
