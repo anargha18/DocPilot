@@ -4,7 +4,7 @@
 # pushes and pulls only the small top layers.
 ARG APP=api
 
-FROM eclipse-temurin:25.0.5.1_2-jdk-alpine-3.24 AS builder
+FROM eclipse-temurin:27-jdk-alpine-3.24 AS builder
 WORKDIR /workspace
 
 RUN apk add --no-cache bash
