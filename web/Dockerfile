@@ -1,6 +1,6 @@
 # DocPilot web app (ADR-0010): built with Node, served by nginx, which also proxies /api to the API so the browser
 # sees a single origin (refresh cookie, no CORS).
-FROM node:26.13.0-alpine3.23 AS build
+FROM node:26.14.0-alpine3.23 AS build
 WORKDIR /web
 COPY package.json package-lock.json ./
 RUN npm ci --no-audit --no-fund
