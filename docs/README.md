@@ -14,13 +14,13 @@
 | [02-architecture/](02-architecture/) | [current-architecture.md](02-architecture/current-architecture.md): containers, modules, sequence diagrams (as-is) | Available (as-is); target architecture in Phase 4 |
 | [03-design/](03-design/) | [event-catalog.md](03-design/event-catalog.md): Kafka topics, keys, headers, payloads (as-is) | Available (as-is); state machines, API conventions, error model in Phases 3–4 |
 | [04-data/](04-data/) | [current-schema.md](04-data/current-schema.md): ERD, migrations, indexes (as-is) | Available (as-is); redesigned schema in Phase 3 |
-| `05-ai/` | AI pipeline, prompts, RAG, evaluation, cost | Planned (Phase 7) |
+| [05-ai/](05-ai/) | [README.md](05-ai/README.md): AI pipeline, prompts and versions, large documents, grounding and citations, evaluation harness, cost visibility, Mailpit and X delivery | Available |
 | [06-reliability/](06-reliability/) | Outbox, idempotency, delivery state machine, retries/DLQ, failure modes | Available |
 | [07-security/](07-security/) | Authentication, authorization, rate limits, secrets, threat model | Available |
 | `08-observability/` | Logs, metrics, traces, dashboards | Planned (Phase 4) |
 | [09-frontend/](09-frontend/) | Web app: screens, flow, structure, workflow | Available |
 | `10-operations/` | Local dev, Compose, Kubernetes, configuration reference, runbooks | Planned (Phase 8) |
-| [adr/](adr/) | Architecture Decision Records | 10 accepted |
+| [adr/](adr/) | Architecture Decision Records | 11 accepted |
 | `interview-guide.md` | Talking points and trade-offs | Planned (Phase 9) |
 
 ## Keeping docs in sync

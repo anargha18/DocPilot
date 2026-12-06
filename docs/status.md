@@ -1,29 +1,31 @@
 # What Works Today
 
 Honest, current status of each capability. Update this file whenever a phase changes behaviour.
-_Last updated: 2026-12-06 (after Phase 6)._
+_Last updated: 2026-12-06 (after Phase 7)._
 
 | Capability | Status | Notes |
 |---|---|---|
 | Build (Gradle 9.9) | ✅ Works | Java 25, Spring Boot 4.2.0, Spring AI 2.1.0, Jackson 3. Modules: `apps/api`, `apps/worker`, `libs/{domain,observability,persistence,messaging,ai,storage}`; ArchUnit rules. |
-| Automated tests | ✅ 220/220 backend, 38/38 web | Backend hermetic (only Docker needed), all on PostgreSQL (F-26); `OpenApiContractTest` keeps the web client's types in sync. Web: Vitest + MSW. End-to-end on Compose: `scripts/smoke-test.sh` 41/41, Playwright browser flow 1/1. |
+| Automated tests | ✅ 270/270 backend, 46/46 web, evals 115/115 | Backend hermetic (only Docker needed), all on PostgreSQL (F-26); `OpenApiContractTest` keeps the web client's types in sync; AI eval harness (mock) runs in `check`. Web: Vitest + MSW. End-to-end on Compose: `scripts/smoke-test.sh` 48/48, Playwright browser flow 1/1. |
 | Accounts & login | ✅ Works | `users` table; register / login by email; 15-min JWT access token + rotating refresh token in an HttpOnly cookie (reuse revokes the session); first admin from `DOCPILOT_BOOTSTRAP_ADMIN_*`. Access tokens stay valid until expiry after logout. |
 | Data ownership | ✅ Enforced | Every document/communication query is scoped to the caller; other users' resources are 404. Admins see only the admin/DLQ tools, not users' documents. |
 | Upload document (PDF/DOCX/TXT) | ✅ Works | Type detected from content (Tika): other types → 415; > 10 MB → 413; filename sanitized. Stored through the S3 API (RustFS locally, AWS S3 by config). Storage down → HTTP 503, nothing written. SHA-256 checksum recorded. |
-| Async analysis (Kafka → worker) | ✅ Works | Tika extraction → replace chunks in `document_chunks` (FK + unique per document) → LLM analysis → `READY`; no DB transaction held during external calls; duplicate or late events never pull a READY document back. |
-| AI provider | ⚠️ Mock by default | `DOCPILOT_AI_MOCK=true` everywhere (Compose, defaults). Set `DOCPILOT_AI_MOCK=false` + `OPENAI_API_KEY` for real OpenAI. |
-| Generate email / social draft | ✅ Asynchronous | `POST` returns 202 (`REQUESTED`); the worker generates the draft (`GENERATING → DRAFT`). AI failure → `GENERATION_FAILED`, Kafka retries then DLQ; `POST /communications/{id}/retry` afterwards. |
+| Async analysis (Kafka → worker) | ✅ Works | Tika extraction → size check → replace chunks in `document_chunks` → analysis → `READY`. Up to ~12k tokens one call; larger documents map-reduce over sections; above 150k tokens the document fails at once (no retry, no embedding cost). Structured output; provenance (model, prompt version, strategy, tokens, cost) stored and shown. |
+| AI provider | ⚠️ Mock by default | Offline `MockChatModel` (`DOCPILOT_AI_MOCK=true`) in Compose and defaults; it answers in the real schemas with real citations. OpenAI: `DOCPILOT_AI_MOCK=false` + `OPENAI_API_KEY` (model and price via `DOCPILOT_WORKER_CONFIG_JSON`, docs/05-ai). OpenAI client retries are off (Kafka retries). Prompt quality with OpenAI has not been measured in this environment: no API key was available, so `make evals-live` has not run yet. |
+| Prompts & evaluation | ✅ Works | Versioned prompt files (`libs/ai/.../prompts/<id>/<version>`), fingerprinted labels on every analysis/draft/call. Eval harness: 9 cases, 115 deterministic checks (facts, invented numbers, injection, citations, lengths, map-reduce); mock run in `check`, live run on demand. |
+| AI cost & latency | ✅ Visible | `ai_invocations` (one row per call, failures included), admin page **AI usage** / `GET /api/v1/admin/ai-usage`, Prometheus `docpilot_ai_*`. Cost needs a configured price per model (otherwise "no price"). |
+| Generate email / social draft | ✅ Asynchronous, grounded | `POST` returns 202 (`REQUESTED`); the worker generates the draft (`GENERATING → DRAFT`) from the whole document (small) or per-fact retrieval (large), as structured output with citations (quotes verified against the source; shown in the web app). Social posts fit 280 characters without broken emoji. AI failure → `GENERATION_FAILED`, Kafka retries then DLQ; `POST /communications/{id}/retry` afterwards. |
 | Live status updates (SSE) | ✅ Works | `GET /api/v1/documents/{id}/events`: snapshot + every status change, from any API instance. Owner only; the web app reads it with fetch and the `Authorization` header. |
 | Single edit + approve / reject | ✅ Works | Communication has its own lifecycle (`DRAFT → APPROVED → SENDING → SENT/FAILED`, `REJECTED`); the document stays `READY`. Email subject/body stored separately; every version kept in `communication_revisions`. |
-| Email delivery | ⚠️ Fails in Docker | No SMTP server in Compose (F-20); after 3 attempts the message goes to `content.approved.dlq`. Works against a reachable SMTP server. Never sent twice (SENDING guard). |
-| Social (X) delivery | ⚠️ Stub | `DefaultXApiClient` only logs and fabricates a tweet id (F-20). |
+| Email delivery | ✅ Works (Mailpit) | Compose sends to Mailpit; read the mails at http://localhost:8025 (nothing leaves the machine). Real provider = SMTP settings. Never sent twice (SENDING guard). |
+| Social (X) delivery | ⚠️ Simulator by default | `DOCPILOT_X_MODE=simulator`: nothing is published, and API/UI/audit say so (`deliverySimulated`, `simulated-` ids). `DOCPILOT_X_MODE=api` + four `X_*` OAuth 1.0a credentials posts through the X API v2. That path is tested against a mock server and a published signature example, not against the live X API (no credentials here). |
 | Activity history | ✅ Works | `audit_events`: actor (email + user id, or `system`), entity, structured payload; append-only (DB trigger). Logins are in metrics/logs, not in the audit trail. |
 | DLQ inspect / replay (admin) | ✅ Works | `GET /api/v1/admin/dlq/messages`, `POST /api/v1/admin/dlq/replay`; ADMIN role only. |
 | Outbox relay | ✅ Works | Runs in API and worker; `SKIP LOCKED` makes any number of instances safe; old rows purged after 7 days. |
 | Rate limiting | ✅ Works | Redis fixed window: auth per IP, login per email, uploads, generation and all calls per user → 429 + `Retry-After`. Fails open if Redis is down. Client IP is not proxy-aware yet (Phase 8). |
 | Secrets | ✅ Not in git | No secret defaults; `.env` from `scripts/init-env.sh` (Compose, local profile); k8s Secret generated from an ignored `k8s/secrets.env`. Secrets committed before Phase 5 are still in history and must be rotated. |
 | Observability | ✅ Works | Micrometer Observation: one trace from the HTTP request through the outbox, Kafka and the worker to SMTP/X (Jaeger :16686); stage and provider timers + Spring AI `gen_ai` metrics in Prometheus/Grafana :3000 (Grafana admin password from `.env`); actuator on management port 8090 (not public); JSON logs with correlation and trace ids. |
-| Docker Compose stack | ✅ Starts on a fresh machine | 10 services, all images pinned; see root README for ports. |
+| Docker Compose stack | ✅ Starts on a fresh machine | 12 services (incl. web :4173 and Mailpit :8025), all images pinned; see root README for ports. |
 | Kubernetes manifests | ⚠️ Demo only | Infra images pinned; Secret generated by kustomize from an ignored file; single replica, app images `:latest`, no HPA/Ingress (F-21). |
-| Web app | ✅ Works | http://localhost:4173 (Compose, nginx) or `npm run dev` (:5173). Register/sign in, upload, live analysis, drafts (edit once, approve, reject, retry), activity, admin dead letters. Not in the k8s manifests yet (Phase 8). |
+| Web app | ✅ Works | http://localhost:4173 (Compose, nginx) or `npm run dev` (:5173). Register/sign in, upload, live analysis, drafts (edit once, approve, reject, retry) with sources, analysis provenance, simulated-delivery label, activity, admin dead letters and AI usage. Not in the k8s manifests yet (Phase 8). |
 | CI | ❌ None | Planned: Phase 8. |

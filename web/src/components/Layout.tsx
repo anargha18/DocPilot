@@ -1,4 +1,4 @@
-import { FileText, LogOut, ShieldAlert } from 'lucide-react'
+import { Activity, FileText, LogOut, ShieldAlert } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import { NavLink, Outlet, useNavigate } from 'react-router'
 import { useAuth } from '../auth/context'
@@ -50,9 +50,14 @@ export function Layout() {
               Documents
             </NavItem>
             {isAdmin ? (
-              <NavItem to="/admin/dlq" icon={<ShieldAlert aria-hidden className="size-4" />}>
-                Dead letters
-              </NavItem>
+              <>
+                <NavItem to="/admin/dlq" icon={<ShieldAlert aria-hidden className="size-4" />}>
+                  Dead letters
+                </NavItem>
+                <NavItem to="/admin/ai-usage" icon={<Activity aria-hidden className="size-4" />}>
+                  AI usage
+                </NavItem>
+              </>
             ) : null}
           </nav>
           <div className="ml-auto flex items-center gap-3">

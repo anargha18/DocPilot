@@ -53,12 +53,18 @@ test('document to sent social post', async ({ page }) => {
   await expect(page.getByText('Ready', { exact: true })).toBeVisible()
   await expect(page.getByRole('heading', { name: 'Analysis' })).toBeVisible()
   await expect(page.getByText('Key facts')).toBeVisible()
+  // Provenance of the analysis: model and prompt version (Phase 7)
+  await expect(page.getByText(/docpilot-mock · prompt analysis v1/)).toBeVisible()
   await snap(page, '04-document-ready')
 
   await page.getByText('Social post', { exact: true }).click()
   await page.getByLabel('Tone').selectOption('Friendly')
   await page.getByRole('button', { name: 'Generate draft' }).click()
   await expect(page.getByText('Draft', { exact: true })).toBeVisible()
+  // The draft cites the document; the quote was found in the source
+  await page.getByRole('button', { name: /\d+ sources?/ }).click()
+  await expect(page.getByRole('list', { name: 'Sources' })).toBeVisible()
+  await expect(page.getByLabel('Quote found in the document').first()).toBeVisible()
   await snap(page, '05-draft')
 
   await page.getByRole('button', { name: 'Edit' }).click()
@@ -72,10 +78,12 @@ test('document to sent social post', async ({ page }) => {
   await snap(page, '06-confirm')
   await page.getByRole('button', { name: 'Approve and send' }).click()
   await expect(page.getByText('Sent', { exact: true })).toBeVisible()
+  // F-20: the default X client is a simulator, and the UI says so
+  await expect(page.getByText(/Simulated delivery:/)).toBeVisible()
   await expect(page.getByText('Draft approved')).toBeVisible()
   await snap(page, '07-sent')
 
-  // An email draft has a subject; rejecting it ends its lifecycle (Compose has no SMTP server to send it, F-20)
+  // An email draft has a subject; rejecting it ends its lifecycle (sending email is covered by the smoke test)
   await page.getByText('Email', { exact: true }).click()
   await page.getByRole('button', { name: 'Generate draft' }).click()
   await expect(page.getByText('Draft', { exact: true })).toBeVisible()

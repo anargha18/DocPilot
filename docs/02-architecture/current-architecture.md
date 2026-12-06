@@ -17,8 +17,8 @@ flowchart LR
     kafka -->|status events, per-instance group| api
     worker --> s3
     worker -->|JPA, chunks, outbox rows| pg
-    worker -->|SMTP| smtp[Email provider]
-    worker -->|stub| x[X API]
+    worker -->|SMTP| smtp["Mailpit (Compose) / email provider"]
+    worker -->|"simulator (default) / OAuth 1.0a"| x[X API v2]
     worker -->|LLM + embeddings, mock by default| openai[OpenAI]
     api & worker -->|OTLP traces| jaeger[Jaeger :16686]
     prom[Prometheus :9090] -->|scrape /actuator/prometheus, API on :8090| api & worker
@@ -45,11 +45,11 @@ flowchart BT
 | `libs/observability` | `com.docpilot.observability` | `CorrelationContext`, `DocPilotMetrics` (retries, DLQ, lag), `PipelineObservations` (stage / external-call observations), `TraceContext` (trace across the outbox), observation filter. Brings actuator, OpenTelemetry, Prometheus, JSON logging. |
 | `libs/persistence` | `com.docpilot.persistence` | Repositories, `AuditTrail`, **Flyway migrations** (V1–V10), `UserRepository`, `RefreshTokenRepository`. Test fixtures `PostgresTestDatabase`, `PostgresIntegrationTest`, `NoOpTransactionManager`. |
 | `libs/messaging` | `com.docpilot.messaging` | Event contracts + `KafkaTopics` + `InboundEvent`, `OutboxWriter` / `OutboxRelay` / `OutboxEvent`, `IdempotentConsumerService` / `ProcessedEvent`, Kafka config (topics, error handler, DLQ), DLQ inspect/replay, Kafka lag monitor. |
-| `libs/ai` | `com.docpilot.ai` | Spring AI configuration, mock chat/embedding models, `DocumentEmbeddingService` (pgvector `document_chunks`), `DocumentAnalysisResult`. Only the worker depends on it. |
+| `libs/ai` | `com.docpilot.ai` | Spring AI configuration, `AiGateway` + `AiInvocationRecorder` port, `PromptCatalog` (versioned prompt files), `DocumentAnalyzer`, `GroundingRetriever`, `CommunicationWriter`, `UntrustedText` / `SocialText`, mock chat/embedding models, `DocumentEmbeddingService` (pgvector `document_chunks`); eval harness in `src/evals`. A leaf library (no domain/persistence); only the worker depends on it. |
 | `libs/storage` | `com.docpilot.storage` | `S3StorageService` (AWS SDK v2), properties, health indicator. Test fixture `S3TestContainer`. |
 | `web` (npm, not Gradle) | — | React SPA ([09-frontend](../09-frontend/README.md)); API types generated from `web/openapi.json`, which `OpenApiContractTest` keeps equal to the API's document. |
 | `apps/api` | `com.docpilot.api` | REST + SSE controllers, security (`security/`: resource-server JWT, refresh tokens, `AuthService`, `AuthenticatedUser`), rate limits (`ratelimit/`), upload validation (`upload/`), owner-scoped use-case services (`DocumentService`, `CommunicationRequestService`, `CommunicationReviewService`, `CommunicationQueryService`), SSE stream (`DocumentEventStream`, `PipelineEventListener`). Runs Flyway. |
-| `apps/worker` | `com.docpilot.worker` | Kafka consumers (analysis, generation, email, social), Tika extraction, AI analysis, `ContentGenerationService`, delivery (`DeliveryService` + `DeliveryChannel` per provider, `DeliveryStateService`, Resilience4j). Flyway disabled. |
+| `apps/worker` | `com.docpilot.worker` | Kafka consumers (analysis, generation, email, social), Tika extraction, `DocumentAnalysisService` / `ContentGenerationService` (transactions around the AI calls), `JpaAiInvocationRecorder`, delivery (`DeliveryService` + `DeliveryChannel` per provider returning a `DeliveryReceipt`, `DeliveryStateService`, Resilience4j, `SimulatedXApiClient` / `XApiV2Client`). Flyway disabled. |
 
 Gradle prevents compile-time dependencies against modules that are not declared. ArchUnit tests (`apps/*/…/ArchitectureTest`) add the rules Gradle cannot see: the domain is framework-free, entities have no public setters, libraries never depend on apps, only `libs/messaging` touches `KafkaTemplate` (events go through the outbox), controllers and consumers never use repositories, and the API has no AI code.
 
@@ -127,4 +127,4 @@ All endpoints are under `/api/v1` (Phase 4 removed the `/api` duplicates and ali
 - **Reliability:** see [06-reliability](../06-reliability/README.md): transactional outbox with SKIP LOCKED relay, in-transaction idempotency claims, delivery state machine, single retry layer (Kafka) + DLQ.
 - **Observability:** Micrometer Observation everywhere: HTTP, Kafka producer/consumer, Spring AI (`gen_ai` / vector store), and DocPilot stages (`docpilot.stage.duration`) and provider calls (`docpilot.external.call.duration`). One trace follows a request through the outbox, Kafka and the worker; the relay re-opens the trace stored with the outbox row. Logstash JSON logs with `correlationId` / `traceId`; Prometheus + Grafana; Jaeger via OTLP (`OTEL_EXPORTER_OTLP_ENDPOINT` is the collector base URL).
 - **Schema ownership:** only the API runs Flyway; the worker validates the schema with Hibernate and starts after the API (Compose `depends_on: service_healthy`).
-- **AI:** Spring AI `ChatClient` in the worker; `MockChatModel` / `MockEmbeddingModel` replace OpenAI when `docpilot.ai.mock=true` (the default).
+- **AI:** `libs/ai` in the worker: `AiGateway` (structured output, per-call `ai_invocations`), versioned prompts, `DocumentAnalyzer` (single pass / map-reduce), `GroundingRetriever` + `CommunicationWriter` (citations). `MockChatModel` / `MockEmbeddingModel` replace OpenAI when `docpilot.ai.mock=true` (the default). Details: [05-ai](../05-ai/README.md).

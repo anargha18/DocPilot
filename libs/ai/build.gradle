@@ -2,8 +2,45 @@ plugins {
     id 'java-library'
 }
 
-// Spring AI: chat client, embeddings, pgvector store, mock models. Only the worker depends on it.
+// Spring AI: chat client, embeddings, pgvector store, prompts, analysis and generation. Only the worker depends on it.
 dependencies {
     api 'org.springframework.ai:spring-ai-starter-model-openai'
     api 'org.springframework.ai:spring-ai-starter-vector-store-pgvector'
+    implementation 'io.micrometer:context-propagation'
+
+    testImplementation 'org.springframework.boot:spring-boot-starter-test'
 }
+
+// Evaluation harness (ADR-0011, docs/05-ai): a fixed dataset run through the real analysis and generation code.
+//   ./gradlew :libs:ai:evals                 offline mock model; part of `check`, must pass 100 %
+//   ./gradlew :libs:ai:evals -Pevals.live    OpenAI (needs OPENAI_API_KEY; optional OPENAI_CHAT_MODEL)
+// Report: libs/ai/build/reports/evals/report.md and report.json
+sourceSets {
+    evals {
+        compileClasspath += sourceSets.main.output + sourceSets.test.output
+        runtimeClasspath += sourceSets.main.output + sourceSets.test.output
+    }
+}
+configurations {
+    evalsImplementation.extendsFrom testImplementation
+    evalsRuntimeOnly.extendsFrom testRuntimeOnly
+}
+
+def evalsTask = tasks.register('evals', Test) {
+    description = 'Runs the AI evaluation dataset (mock model unless -Pevals.live).'
+    group = 'verification'
+    testClassesDirs = sourceSets.evals.output.classesDirs
+    classpath = sourceSets.evals.runtimeClasspath
+    useJUnitPlatform()
+    def live = project.hasProperty('evals.live')
+    systemProperty 'evals.live', live
+    systemProperty 'evals.reportDir', layout.buildDirectory.dir('reports/evals').get().asFile.absolutePath
+    systemProperty 'evals.minPassRate', project.findProperty('evals.minPassRate') ?: (live ? '0.9' : '1.0')
+    if (live) {
+        // A live run calls a paid API: never take it from the build cache, always run it
+        outputs.upToDateWhen { false }
+        outputs.cacheIf { false }
+    }
+    testLogging { events 'failed'; exceptionFormat 'full' }
+}
+tasks.named('check') { dependsOn evalsTask }

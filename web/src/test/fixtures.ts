@@ -58,6 +58,16 @@ export function analysis(overrides: Partial<DocumentAnalysis> = {}): DocumentAna
     category: 'Product announcement',
     keyFacts: ['Launch on 1 March', 'Available to all customers'],
     analyzedAt: '2026-12-05T09:01:00Z',
+    provenance: {
+      model: 'docpilot-mock',
+      promptVersion: 'analysis.v1@8c541eac65f4',
+      strategy: 'SINGLE_PASS',
+      sectionCount: 1,
+      tokensIn: 1200,
+      tokensOut: 180,
+      latencyMs: 900,
+      costUsd: 0,
+    },
     ...overrides,
   }
 }
@@ -78,6 +88,10 @@ export function communication(overrides: Partial<CommunicationResponse> = {}): C
     approvedAt: null,
     approvedBy: null,
     sentAt: null,
+    deliverySimulated: false,
+    model: 'docpilot-mock',
+    promptVersion: 'email.v1@df799fa326dd',
+    citations: [],
     correlationId: 'corr-2',
     createdAt: '2026-12-05T09:02:00Z',
     updatedAt: '2026-12-05T09:02:30Z',

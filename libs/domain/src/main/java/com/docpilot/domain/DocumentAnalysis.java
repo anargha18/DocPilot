@@ -12,6 +12,7 @@ import lombok.NoArgsConstructor;
 import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.type.SqlTypes;
 
+import java.math.BigDecimal;
 import java.util.Objects;
 
 /** The AI analysis of a document (1:1). Re-analysis overwrites it through {@link #update}. */
@@ -44,6 +45,32 @@ public class DocumentAnalysis extends BaseEntity {
     @Column(name = "raw_extraction_json", columnDefinition = "jsonb")
     private String rawExtractionJson;
 
+    /** Provenance (Phase 7, F-19): which model and prompt version produced the analysis, and how. */
+    @Column(name = "model", length = 100)
+    private String model;
+
+    @Column(name = "prompt_version", length = 120)
+    private String promptVersion;
+
+    /** {@code SINGLE_PASS} or {@code MAP_REDUCE} (large documents). */
+    @Column(name = "strategy", length = 20)
+    private String strategy;
+
+    @Column(name = "section_count")
+    private Integer sectionCount;
+
+    @Column(name = "tokens_in")
+    private Integer tokensIn;
+
+    @Column(name = "tokens_out")
+    private Integer tokensOut;
+
+    @Column(name = "latency_ms")
+    private Long latencyMs;
+
+    @Column(name = "cost_usd", precision = 12, scale = 6)
+    private BigDecimal costUsd;
+
     public static DocumentAnalysis of(Document document) {
         DocumentAnalysis analysis = new DocumentAnalysis();
         analysis.document = Objects.requireNonNull(document, "document");
@@ -61,5 +88,18 @@ public class DocumentAnalysis extends BaseEntity {
         this.category = category;
         this.keyFactsJson = keyFactsJson != null ? keyFactsJson : "[]";
         this.rawExtractionJson = rawExtractionJson;
+    }
+
+    /** Records how this analysis was produced (totals over all model calls of the attempt). */
+    public void recordProvenance(AiProvenance provenance, String strategy, int sectionCount) {
+        Objects.requireNonNull(provenance, "provenance");
+        this.model = provenance.model();
+        this.promptVersion = provenance.promptVersion();
+        this.tokensIn = provenance.tokensIn();
+        this.tokensOut = provenance.tokensOut();
+        this.latencyMs = provenance.latencyMs();
+        this.costUsd = provenance.costUsd();
+        this.strategy = strategy;
+        this.sectionCount = sectionCount;
     }
 }

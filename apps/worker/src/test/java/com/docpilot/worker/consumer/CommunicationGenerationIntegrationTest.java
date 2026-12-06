@@ -1,6 +1,9 @@
 package com.docpilot.worker.consumer;
 
+import com.docpilot.domain.AiInvocation;
+import com.docpilot.domain.AiOperation;
 import com.docpilot.domain.AuditAction;
+import com.docpilot.persistence.AiInvocationRepository;
 import com.docpilot.domain.AuditEvent;
 import com.docpilot.domain.Communication;
 import com.docpilot.domain.CommunicationStatus;
@@ -102,6 +105,9 @@ class CommunicationGenerationIntegrationTest {
     private ObjectMapper objectMapper;
 
     /** Spy on the mock AI bean so a test can inject model failures (reset after each test). */
+    @Autowired
+    private AiInvocationRepository aiInvocationRepository;
+
     @MockitoSpyBean(name = "chatModel")
     private ChatModel chatModel;
 
@@ -154,6 +160,22 @@ class CommunicationGenerationIntegrationTest {
         assertThat(draft.getSubject()).isNotBlank();
         assertThat(draft.getBody()).contains("H3-9982-QX").doesNotContain("Subject:");
         assertThat(draft.getGenerationAttempts()).isEqualTo(1);
+        // Phase 7: provenance and citations of the generated text; one ai_invocations row for the call
+        assertThat(draft.getModel()).isEqualTo("docpilot-mock");
+        assertThat(draft.getPromptVersion()).matches("email\\.v1@[0-9a-f]{12}");
+        var citations = objectMapper.readTree(draft.getCitationsJson());
+        assertThat(citations).isNotEmpty().allSatisfy(c -> {
+            assertThat(c.get("sourceId").asString()).isEqualTo("S1");
+            assertThat(c.get("verified").asBoolean()).isTrue();
+        });
+        assertThat(draft.getCitationsJson()).contains("H3-9982-QX");
+        assertThat(aiInvocationRepository.findByCommunicationIdOrderByCreatedAtAsc(comm.getId()))
+                .singleElement().satisfies(call -> {
+                    assertThat(call.getOperation()).isEqualTo(AiOperation.EMAIL_GENERATION);
+                    assertThat(call.getOutcome()).isEqualTo(AiInvocation.Outcome.SUCCEEDED);
+                    assertThat(call.getTokensIn()).isPositive();
+                    assertThat(call.getDocumentId()).isEqualTo(comm.getDocumentId());
+                });
 
         assertThat(auditEventRepository.findByDocumentIdOrderByIdAsc(comm.getDocumentId()))
                 .extracting(AuditEvent::getAction).containsExactly(AuditAction.COMMUNICATION_GENERATED);

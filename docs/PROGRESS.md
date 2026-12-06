@@ -7,8 +7,8 @@
 
 | | |
 |---|---|
-| **Last completed phase** | Phase 6 — Web app (React + Vite in `web/`), OpenAPI contract, nginx image (2026-12-06; not committed yet, waiting for owner review). Phase 5 is `4d9deca`. |
-| **Next phase** | Phase 7 — AI (structured outputs, prompt versioning, large documents, citations, evals; Mailpit; X client). **Waiting for owner approval.** |
+| **Last completed phase** | Phase 7 — AI: structured output, versioned prompts, large documents, citations, evals, `ai_invocations`; Mailpit; X simulator + real client (2026-12-06; not committed yet, waiting for owner review). Phase 6 is `2889407`. |
+| **Next phase** | Phase 8 — CI (GitHub Actions), Helm/Kustomize overlays, KEDA autoscaling on Kafka lag. **Waiting for owner approval.** |
 | **Open owner decision** | None |
 | **Branch** | `redesign` (one commit per phase; `main` untouched) |
 | **Findings list** | [review/2026-11-22-architecture-review.md](review/2026-11-22-architecture-review.md) (IDs `F-xx`, referenced below) |
@@ -23,6 +23,7 @@
 | LLM provider | Stay on OpenAI (through Spring AI) | [ADR-0004](adr/0004-llm-provider-openai.md) |
 | Spring Boot 4 | Upgrade **early** (Phase 1, before the redesign) | [ADR-0005](adr/0005-upgrade-spring-boot-4-early.md) |
 | Object storage (F-28) | AWS SDK v2 S3 client; RustFS locally (option 1) | [ADR-0006](adr/0006-object-storage-s3-api.md) |
+| Phase 7 design (2026-12-06) | Native structured output through one `AiGateway`, versioned prompt files with fingerprints, map-reduce for large documents with a hard size limit, delimited/escaped untrusted text, per-fact retrieval + verified citations, deterministic eval harness (mock in `check`, live on demand), `ai_invocations` + provenance, OpenAI client retries off; Mailpit; X: **owner chose both** (labelled simulator by default + real X API v2 client with OAuth 1.0a) | [ADR-0011](adr/0011-ai-pipeline-structured-grounded-measured.md) |
 | Phase 6 design (2026-12-06) | React 19 + TS 6 + Vite 8 + TanStack Query + React Router 8 + Tailwind 4 (no component library), in-memory access token with refresh single-flight (Web Locks), fetch-based SSE, same-origin via Vite proxy / nginx, OpenAPI snapshot + generated client + contract test (owner approved the phase; details chosen in the phase) | [ADR-0010](adr/0010-web-app-stack-session-contract.md) |
 | Phase 5 design (2026-12-06) | Spring Security resource server (HS256), opaque rotating refresh token in an HttpOnly cookie with reuse detection, owner-only access with 404 (admins included), Redis rate limits failing open, Tika upload sniffing, management port, `.env` + kustomize `secretGenerator` (owner approved the phase; details chosen in the phase) | [ADR-0009](adr/0009-security-tokens-ownership-limits.md) |
 | Phase 4 design (2026-12-05) | Async generation (202) + SSE, ADR-0001 topic names, library modules + ArchUnit, API-only Flyway, Micrometer Observation (owner approved the phase; details chosen in the phase) | [ADR-0008](adr/0008-async-generation-sse-modules-observation.md) |
@@ -38,9 +39,9 @@
 | 3 | Domain + database redesign (separate document/communication state machines, rich domain model, new tables, migrations V8+); move remaining H2 tests to Postgres (F-26) | ✅ Done 2026-12-05 |
 | 4 | Async content generation + Server-Sent Events, module restructure (`apps/`, `libs/`), replace hand-written tracing with Micrometer Observation | ✅ Done 2026-12-05 (`9858337`) |
 | 5 | Security: `users` table, JWT access + refresh, ownership checks, rate limiting wired in, upload validation, CORS, secrets out of git | ✅ Done 2026-12-06 (`4d9deca`) |
-| 6 | Frontend: React + Vite app in `web/` | ✅ Done 2026-12-06 (uncommitted) |
-| 7 | AI: structured outputs, prompt versioning, large-document handling, citations, evaluation harness; Mailpit in Compose; X client real or labelled simulator | ⏳ Next (needs approval) |
-| 8 | CI (GitHub Actions), Helm/Kustomize overlays, KEDA autoscaling on Kafka lag | Pending |
+| 6 | Frontend: React + Vite app in `web/` | ✅ Done 2026-12-06 (`2889407`) |
+| 7 | AI: structured outputs, prompt versioning, large-document handling, citations, evaluation harness; Mailpit in Compose; X client real or labelled simulator | ✅ Done 2026-12-06 (uncommitted) |
+| 8 | CI (GitHub Actions), Helm/Kustomize overlays, KEDA autoscaling on Kafka lag | ⏳ Next (needs approval) |
 | 9 | Final documentation sync + interview guide | Pending |
 
 ## Session log
@@ -314,12 +315,55 @@ Owner approved the phase ("start phase 6"). Design: [ADR-0010](adr/0010-web-app-
 - Web `npm run lint && npm run typecheck && npm test`: clean, **38 / 38 passing**; `npm run build`: main bundle 394 kB (125 kB gzip), pages lazy.
 - End-to-end on the rebuilt Compose stack: `scripts/smoke-test.sh` **41 passed, 0 failed**; Playwright flow **1 / 1 passing** in Chromium (screenshots reviewed: list, document, drafts, confirmation, sent).
 
+### 2026-12-06 — Phase 7: AI quality, cost visibility, delivery providers
+Owner approved the phase ("start phase 7"). Before starting, the owner chose to commit Phase 6 first (`2889407`, `gradle.properties` left untracked) and picked **both** X options (simulator by default + real client). Design: [ADR-0011](adr/0011-ai-pipeline-structured-grounded-measured.md). Overview: [05-ai/README.md](05-ai/README.md).
+
+**AI library (`libs/ai`, still a leaf: no domain/persistence)**
+- `AiGateway`: every model call; native structured output (`ENABLE_NATIVE_STRUCTURED_OUTPUT`; for OpenAI a JSON schema `response_format`), prompts rendered first and `NoOpTemplateRenderer` for the call (braces in documents are safe), model + token usage from the response metadata, cost from `docpilot.ai.pricing` (exact name or longest prefix; unknown model → no cost), `AiInvocationRecorder` port, Micrometer `docpilot.ai.calls|tokens|cost`. No retry.
+- `PromptCatalog`: `prompts/<id>/<version>/{system,user}.st` for `analysis`, `analysis-section`, `analysis-merge`, `email`, `social` (v1); label `<id>.<version>@<sha256-12>`; unknown configured version fails at startup.
+- `UntrustedText` (delimiters + escaping, control characters dropped), `SocialText` (grapheme-safe truncation, F-19 emoji), `TokenCounter` (JTokkit).
+- `DocumentAnalyzer`: size check before any cost; ≤ 12k tokens single pass; above: map-reduce over 6k-token sections (4 concurrent, context-propagating virtual threads), hierarchical reduce; > 150k tokens `DocumentTooLargeException`.
+- `GroundingRetriever`: whole document as sources if it fits 6k tokens, otherwise summary + up to 5 key-fact queries, 3 each, max 8 sources, document order; labels `S<chunk+1>`.
+- `CommunicationWriter`: `EmailDraft` / `SocialPost` with citations; citations to unknown ids dropped, quotes verified against the source; subject cleaned; post fitted to 280.
+- `MockChatModel` rewritten: answers in the requested schema (from native options or the format instructions), grounded in the tagged prompt content, real citations, estimated usage, model `docpilot-mock`. `AiAnalysisService`, old `DocumentAnalysisResult` and `DefaultXApiClient` removed.
+
+**Worker**
+- `DocumentAnalysisService`: extract → size check → embed → analyse; stores provenance; audit details carry strategy, sections, model, prompt, tokens. `DocumentTooLargeException` registered as not retryable (`KafkaRetryClassification`; the classifier looks through the consumer's wrapping exception).
+- `ContentGenerationService`: retriever + writer; stores model, prompt version and citations JSON with revision 1; audit details with citation counts and truncation.
+- `JpaAiInvocationRecorder` (own short transaction per row, never throws).
+- Config: `spring.ai.openai.max-retries: 0` + `timeout: 60s` (Spring AI's default of 3 client retries broke F-09), `max.poll.interval.ms` 10 min, AI limits/prompts/pricing keys, local profile mail → `localhost:1025`.
+- Delivery: `DeliveryChannel.send` returns `DeliveryReceipt(externalId, simulated)`; `SimulatedXApiClient` (default) and `XApiV2Client` (`POST /2/tweets`, `OAuth1Signer` HMAC-SHA1, 2 s/3 s timeouts, credentials checked at startup) selected by `docpilot.delivery.x.mode`.
+
+**Schema V11**: `ai_invocations`; provenance columns on `document_analyses`; `model`, `prompt_version`, `citations` (JSONB array, CHECK), `delivery_simulated` on `communications`. Applied on top of the existing Phase 6 Compose database without problems.
+
+**API**: `DocumentAnalysisResponse.provenance` (`AnalysisProvenance`), `CommunicationResponse.citations|model|promptVersion|deliverySimulated`, `GET /api/v1/admin/ai-usage?days=` (`AiUsageQueryService`; totals, per operation/model, recent failures). OpenAPI snapshot regenerated.
+
+**Web**: analysis provenance footer; Sources panel on drafts (verified / not found word for word, generating model + prompt); "Simulated delivery: not published to X"; admin page **AI usage** (`/admin/ai-usage`, lazy).
+
+**Evals** (`libs/ai/src/evals`, `./gradlew :libs:ai:evals`, `make evals` / `make evals-live`): 9 cases, 115 deterministic checks; mock run is part of `check` and must pass 100 %; live run (`-Pevals.live`, `OPENAI_API_KEY`) needs 90 %, never cached; report in `libs/ai/build/reports/evals/`. A planted wrong expectation was caught (checks can fail). The large case is map-reduced (6 sections) and keeps facts from the first and last section.
+
+**Compose / scripts**: Mailpit `axllent/mailpit:v1.34.0` (UI/API :8025, SMTP :1025, `readyz` healthcheck; tag verified by pulling); worker env for mail, AI mock/key, `DOCPILOT_WORKER_CONFIG_JSON` (→ `SPRING_APPLICATION_JSON`, for model + price), X mode and credentials; `make up-infra` includes Mailpit; `.env.example` / `init-env.sh` new keys. Smoke test: provenance, verified citation, prompt version, simulated social post, email SENT and found in Mailpit, AI usage for admin.
+
+**Build**: test JVMs get `maxHeapSize 1g` and `spring.test.context.cache.maxSize=8`: the worker's test JVM hit `OutOfMemoryError` in ArchUnit's class import once the new test contexts were added (this had also shown up as a "skipped" `ArchitectureTest`).
+
+**Tests added**: libs/ai — `AiGatewayTest` (structured call, native schema in options, failure recorded), `AiPricingTest`, `TextSafetyTest`, `PromptCatalogTest`, `DocumentAnalyzerTest` (single pass, map-reduce + hierarchical merge, size limit), `CommunicationWriterTest`, `GroundingRetrieverTest`. Worker — `LargeDocumentAnalysisIntegrationTest` (map-reduce provenance + one invocation row per call; too-large → one attempt, no embedding, no model call, DLQ), `OAuth1SignerTest` (X's published signature example), `XApiClientsTest` (mock server: signed JSON, 429, missing credentials, no id), F-09 check for the model call in `ExternalCallRetryPolicyIntegrationTest`, provenance/citations/invocations in `CommunicationGenerationIntegrationTest`, simulator label in `DeliveryChannelIntegrationTest`; `ContentGenerationServiceTest` rewritten. Persistence — `AiInvocationRepositoryTest`. Domain — `AiProvenanceTest`. API — `AiTransparencyIntegrationTest`. Web — sources, simulated delivery, provenance, admin AI usage (8 tests). Playwright flow asserts provenance, sources and the simulator label.
+
+#### Test results (Phase 7)
+- Backend `caffeinate -i ./gradlew test :libs:ai:evals --continue`: **270 / 270 passing**, 0 skipped (domain 45, observability 6, persistence 20, messaging 18, storage 5, ai 25, api 78, worker 73); evals (mock) **115 / 115 checks**.
+- Web `npm run lint && npm run typecheck && npm test`: clean, **46 / 46 passing**; `npm run build`: main bundle 395 kB (125 kB gzip), AI usage page 4.4 kB lazy.
+- End-to-end on the rebuilt Compose stack: `scripts/smoke-test.sh` **48 passed, 0 failed**; Playwright flow **1 / 1 passing** (screenshots reviewed: analysis provenance, draft sources, simulated delivery).
+- Not run: `make evals-live` (no OpenAI key here) and posting to the real X API (no credentials); the real X client is covered by mock-server tests and the published OAuth signature example only.
+
 ## Notes for the next session
 - Local default JDK is 17; Gradle auto-provisions JDK 25 through the foojay toolchain resolver. The Gradle daemon itself still runs on JDK 17 (fine for Gradle 9.9).
 - All tests run on PostgreSQL. Spring tests in api/worker must `@Import(PostgresTestDatabase.class)` (or `WorkerTestcontainers`); there is no datasource in the test profiles, so a missing import fails fast.
 - Tests are hermetic (only Docker is needed). Long unattended runs: `caffeinate -i ./gradlew test --continue`.
 - End-to-end check: `docker compose up -d --build --wait && scripts/smoke-test.sh`.
-- Phase 6 is not committed (all changes unstaged). Commit after owner review.
+- Phase 7 is not committed (all changes unstaged). Commit after owner review; `gradle.properties` stays untracked (owner's file).
+- Gradle build cache + deleted classes: after deleting main classes, a test that still imported them compiled "successfully" from cached output. Run `./gradlew :<module>:clean ... --no-build-cache` when classes are deleted or moved.
+- Docker image builds download the Gradle distribution whenever a `build.gradle` changes; with a slow network the wrapper's 10 s read timeout can fail the build: retry, or build images one at a time (`docker compose build docpilot-worker`).
+- Phase 8: k8s worker has no SMTP host or X settings yet (defaults: localhost SMTP, X simulator); add them with the overlays. Consider running `make evals-live` as a manual CI job with a secret.
+- Prompt work: copy `prompts/<id>/v1` to `v2`, compare live eval reports, then switch `docpilot.ai.prompts.<id>`.
 - Web app: `cd web && nvm use` (Node 26). Unit tests run in jsdom with Node's fetch: MSW handlers cannot use `request.formData()` for files (read `request.text()`), and Vitest's jsdom bridge renames uploaded files to "blob". MSW 3 uses `onUnhandledFrame` (not `onUnhandledRequest`); the first matching handler wins.
 - API change that the web app sees → `make openapi-update`, then fix TypeScript errors; `OpenApiContractTest` fails until the snapshot is updated. Mark nullable DTO record components with JSpecify `@Nullable`.
 - Behind nginx all browser traffic reaches the API from one IP, so the per-IP auth rate limit (20/min) is shared until Phase 8 trusts `X-Forwarded-For`. Running the Playwright flow and the smoke test back to back can hit it.

@@ -15,6 +15,8 @@ import jakarta.persistence.Version;
 import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -100,6 +102,22 @@ public class Communication extends BaseEntity {
     @Column(name = "correlation_id")
     private String correlationId;
 
+    /** Provenance of the generated text (Phase 7, F-19). */
+    @Column(name = "model", length = 100)
+    private String model;
+
+    @Column(name = "prompt_version", length = 120)
+    private String promptVersion;
+
+    /** JSON array of the generated revision's citations ({@code sourceId, chunkIndex, quote, verified}). */
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "citations", columnDefinition = "jsonb", nullable = false)
+    private String citationsJson = "[]";
+
+    /** True when the delivery went to a simulator instead of the real provider (F-20). */
+    @Column(name = "delivery_simulated", nullable = false)
+    private boolean deliverySimulated;
+
     @OneToMany(mappedBy = "communication", cascade = CascadeType.ALL, orphanRemoval = true)
     @OrderBy("revisionNumber ASC")
     private List<CommunicationRevision> revisions = new ArrayList<>();
@@ -139,10 +157,23 @@ public class Communication extends BaseEntity {
 
     /** The generated text arrived: becomes a DRAFT with revision 1. */
     public void completeGeneration(String generatedSubject, String generatedBody) {
+        completeGeneration(generatedSubject, generatedBody, null, null, "[]");
+    }
+
+    /**
+     * The generated text arrived with its provenance: becomes a DRAFT with revision 1.
+     *
+     * @param citationsJson JSON array of citations for the generated text ({@code null} = none)
+     */
+    public void completeGeneration(String generatedSubject, String generatedBody, String generatedBy,
+                                   String generatedWithPrompt, String citationsJson) {
         if (status != CommunicationStatus.GENERATING) {
             throw InvalidStateTransitionException.of("Communication", getId(), status, CommunicationStatus.DRAFT);
         }
         applyContent(generatedSubject, generatedBody, RevisionSource.GENERATED);
+        this.model = generatedBy;
+        this.promptVersion = generatedWithPrompt;
+        this.citationsJson = citationsJson != null ? citationsJson : "[]";
         this.status = CommunicationStatus.DRAFT;
     }
 
@@ -200,9 +231,15 @@ public class Communication extends BaseEntity {
     }
 
     public void markSent(String destination, String externalId, Instant when) {
+        markSent(destination, externalId, false, when);
+    }
+
+    /** @param simulated the provider was a simulator: nothing reached the real platform (F-20) */
+    public void markSent(String destination, String externalId, boolean simulated, Instant when) {
         transitionTo(CommunicationStatus.SENT);
         this.destination = destination;
         this.externalId = externalId;
+        this.deliverySimulated = simulated;
         this.sentAt = when;
         this.failureReason = null;
     }

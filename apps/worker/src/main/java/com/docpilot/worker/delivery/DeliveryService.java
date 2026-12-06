@@ -50,9 +50,9 @@ public class DeliveryService {
         Communication communication = claimed.get();
         String destination = channel.destination(communication);
         try {
-            String externalId = protectedCalls.call(channel.circuitBreaker(), channel.timeLimiter(),
+            DeliveryReceipt receipt = protectedCalls.call(channel.circuitBreaker(), channel.timeLimiter(),
                     () -> channel.send(communication));
-            deliveryState.markSent(communicationId, eventId, consumerName, destination, externalId);
+            deliveryState.markSent(communicationId, eventId, consumerName, destination, receipt);
             return DeliveryOutcome.SENT;
         } catch (Exception ex) {
             String reason = ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName();

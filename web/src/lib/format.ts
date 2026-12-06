@@ -27,3 +27,25 @@ export function humanize(constant: string): string {
   const words = constant.toLowerCase().replaceAll('_', ' ')
   return words.charAt(0).toUpperCase() + words.slice(1)
 }
+
+/** 12345 -> "12.3k" tokens. */
+export function formatTokens(count: number): string {
+  if (count < 1000) return String(count)
+  if (count < 1_000_000) return `${(count / 1000).toFixed(count < 10_000 ? 1 : 0)}k`
+  return `${(count / 1_000_000).toFixed(1)}M`
+}
+
+/** USD with enough precision for single model calls ($0.0004). */
+export function formatUsd(amount: number): string {
+  if (amount === 0) return '$0'
+  if (amount < 0.01) return `$${amount.toFixed(4)}`
+  return `$${amount.toFixed(2)}`
+}
+
+/** "analysis-section.v1@3f36e0367637+analysis-merge.v1@ad20" -> "analysis-section v1, analysis-merge v1". */
+export function promptLabel(promptVersion: string): string {
+  return promptVersion
+    .split('+')
+    .map((part) => part.replace(/@.*$/, '').replace(/\.(v\d+)$/, ' $1'))
+    .join(', ')
+}

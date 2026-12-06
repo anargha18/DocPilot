@@ -45,5 +45,13 @@ configure(subprojects.findAll { it.childProjects.isEmpty() }) {
     tasks.named('test') {
         useJUnitPlatform()
     }
+
+    // The worker's integration tests keep several Spring contexts (embedded Kafka, Testcontainers) alive at once;
+    // the 512 MB default heap ran out during ArchUnit's class import. Cap the context cache (closed contexts free
+    // their Kafka clients and executors) and give the test JVM more room.
+    tasks.withType(Test).configureEach {
+        maxHeapSize = '1g'
+        systemProperty 'spring.test.context.cache.maxSize', '8'
+    }
 }
 

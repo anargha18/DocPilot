@@ -1,4 +1,4 @@
-package com.docpilot.ai;
+package com.docpilot.ai.mock;
 
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.document.Document;

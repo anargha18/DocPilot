@@ -38,8 +38,45 @@
   }, {
     "description" : "System health, diagnostics, and liveness probes",
     "name" : "System"
+  }, {
+    "description" : "Model calls, tokens, cost and failures (requires ROLE_ADMIN)",
+    "name" : "Admin AI usage"
   } ],
   "paths" : {
+    "/api/v1/admin/ai-usage" : {
+      "get" : {
+        "description" : "Totals per operation and model from ai_invocations, plus the most recent failed calls.",
+        "operationId" : "usage",
+        "parameters" : [ {
+          "description" : "Period in days, 1 to 90 (default 7)",
+          "in" : "query",
+          "name" : "days",
+          "required" : false,
+          "schema" : {
+            "type" : "integer",
+            "format" : "int32",
+            "default" : 7
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/AiUsageResponse"
+                }
+              }
+            },
+            "description" : "OK"
+          }
+        },
+        "security" : [ {
+          "BearerAuth" : [ ]
+        } ],
+        "summary" : "AI usage over the last days",
+        "tags" : [ "Admin AI usage" ]
+      }
+    },
     "/api/v1/admin/dlq/messages" : {
       "get" : {
         "description" : "Reads uncommitted messages from a Kafka DLQ topic without committing offsets or altering queue state.",
@@ -1039,6 +1076,148 @@
   },
   "components" : {
     "schemas" : {
+      "AiFailedCall" : {
+        "type" : "object",
+        "properties" : {
+          "at" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "documentId" : {
+            "type" : [ "string", "null" ],
+            "format" : "uuid"
+          },
+          "error" : {
+            "type" : [ "string", "null" ]
+          },
+          "model" : {
+            "type" : [ "string", "null" ]
+          },
+          "operation" : {
+            "type" : "string",
+            "enum" : [ "ANALYSIS", "ANALYSIS_SECTION", "ANALYSIS_MERGE", "EMAIL_GENERATION", "SOCIAL_GENERATION" ]
+          },
+          "promptVersion" : {
+            "type" : "string"
+          }
+        },
+        "required" : [ "at", "documentId", "error", "model", "operation", "promptVersion" ]
+      },
+      "AiOperationUsage" : {
+        "type" : "object",
+        "properties" : {
+          "avgLatencyMs" : {
+            "type" : "number",
+            "format" : "double"
+          },
+          "calls" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "costUsd" : {
+            "type" : [ "number", "null" ]
+          },
+          "failures" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "model" : {
+            "type" : [ "string", "null" ]
+          },
+          "operation" : {
+            "type" : "string",
+            "enum" : [ "ANALYSIS", "ANALYSIS_SECTION", "ANALYSIS_MERGE", "EMAIL_GENERATION", "SOCIAL_GENERATION" ]
+          },
+          "tokensIn" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "tokensOut" : {
+            "type" : "integer",
+            "format" : "int64"
+          }
+        },
+        "required" : [ "avgLatencyMs", "calls", "costUsd", "failures", "model", "operation", "tokensIn", "tokensOut" ]
+      },
+      "AiUsageResponse" : {
+        "type" : "object",
+        "properties" : {
+          "byOperation" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/AiOperationUsage"
+            }
+          },
+          "failedCalls" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "recentFailures" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/AiFailedCall"
+            }
+          },
+          "since" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "tokensIn" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "tokensOut" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "totalCalls" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "totalCostUsd" : {
+            "type" : "number"
+          },
+          "unpricedCalls" : {
+            "type" : "integer",
+            "format" : "int64"
+          }
+        },
+        "required" : [ "byOperation", "failedCalls", "recentFailures", "since", "tokensIn", "tokensOut", "totalCalls", "totalCostUsd", "unpricedCalls" ]
+      },
+      "AnalysisProvenance" : {
+        "type" : "object",
+        "properties" : {
+          "costUsd" : {
+            "type" : [ "number", "null" ]
+          },
+          "latencyMs" : {
+            "type" : [ "integer", "null" ],
+            "format" : "int64"
+          },
+          "model" : {
+            "type" : [ "string", "null" ]
+          },
+          "promptVersion" : {
+            "type" : [ "string", "null" ]
+          },
+          "sectionCount" : {
+            "type" : [ "integer", "null" ],
+            "format" : "int32"
+          },
+          "strategy" : {
+            "type" : [ "string", "null" ]
+          },
+          "tokensIn" : {
+            "type" : [ "integer", "null" ],
+            "format" : "int32"
+          },
+          "tokensOut" : {
+            "type" : [ "integer", "null" ],
+            "format" : "int32"
+          }
+        },
+        "required" : [ "costUsd", "latencyMs", "model", "promptVersion", "sectionCount", "strategy", "tokensIn", "tokensOut" ]
+      },
       "AuditEventResponse" : {
         "type" : "object",
         "properties" : {
@@ -1099,6 +1278,25 @@
         },
         "required" : [ "accessToken", "expiresIn", "tokenType", "user" ]
       },
+      "CitationResponse" : {
+        "type" : "object",
+        "properties" : {
+          "chunkIndex" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "quote" : {
+            "type" : "string"
+          },
+          "sourceId" : {
+            "type" : "string"
+          },
+          "verified" : {
+            "type" : "boolean"
+          }
+        },
+        "required" : [ "chunkIndex", "quote", "sourceId", "verified" ]
+      },
       "CommunicationResponse" : {
         "type" : "object",
         "properties" : {
@@ -1113,6 +1311,12 @@
           "body" : {
             "type" : [ "string", "null" ]
           },
+          "citations" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/CitationResponse"
+            }
+          },
           "correlationId" : {
             "type" : [ "string", "null" ]
           },
@@ -1123,6 +1327,9 @@
           "deliveryAttempts" : {
             "type" : "integer",
             "format" : "int32"
+          },
+          "deliverySimulated" : {
+            "type" : "boolean"
           },
           "destination" : {
             "type" : [ "string", "null" ]
@@ -1145,6 +1352,12 @@
             "type" : "string",
             "format" : "uuid"
           },
+          "model" : {
+            "type" : [ "string", "null" ]
+          },
+          "promptVersion" : {
+            "type" : [ "string", "null" ]
+          },
           "sentAt" : {
             "type" : [ "string", "null" ],
             "format" : "date-time"
@@ -1165,7 +1378,7 @@
             "format" : "date-time"
           }
         },
-        "required" : [ "approvedAt", "approvedBy", "body", "correlationId", "createdAt", "deliveryAttempts", "destination", "documentId", "editCount", "externalId", "failureReason", "id", "sentAt", "status", "subject", "type", "updatedAt" ]
+        "required" : [ "approvedAt", "approvedBy", "body", "citations", "correlationId", "createdAt", "deliveryAttempts", "deliverySimulated", "destination", "documentId", "editCount", "externalId", "failureReason", "id", "model", "promptVersion", "sentAt", "status", "subject", "type", "updatedAt" ]
       },
       "CommunicationRevisionResponse" : {
         "type" : "object",
@@ -1274,11 +1487,18 @@
               "type" : "string"
             }
           },
+          "provenance" : {
+            "oneOf" : [ {
+              "$ref" : "#/components/schemas/AnalysisProvenance"
+            }, {
+              "type" : "null"
+            } ]
+          },
           "summary" : {
             "type" : "string"
           }
         },
-        "required" : [ "analyzedAt", "category", "keyFacts", "summary" ]
+        "required" : [ "analyzedAt", "category", "keyFacts", "provenance", "summary" ]
       },
       "DocumentResponse" : {
         "type" : "object",

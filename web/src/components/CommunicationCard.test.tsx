@@ -96,6 +96,52 @@ describe('CommunicationCard', () => {
     expect(screen.queryByRole('button', { name: 'Approve…' })).not.toBeInTheDocument()
   })
 
+  it('labels a simulated X delivery instead of claiming it was published', () => {
+    renderCard(
+      communication({
+        type: 'SOCIAL',
+        subject: null,
+        status: 'SENT',
+        sentAt: new Date().toISOString(),
+        destination: 'X',
+        externalId: 'simulated-123',
+        deliverySimulated: true,
+      }),
+    )
+    expect(screen.getByText(/Simulated delivery:/)).toBeInTheDocument()
+    expect(screen.getByText(/not published to X/)).toBeInTheDocument()
+    expect(screen.queryByText(/^Sent /)).not.toBeInTheDocument()
+  })
+
+  it('lists the cited sources and flags quotes that were not found', async () => {
+    renderCard(
+      communication({
+        editCount: 1,
+        citations: [
+          { sourceId: 'S1', chunkIndex: 0, quote: 'DocPilot 1.0 launches on 1 March', verified: true },
+          { sourceId: 'S3', chunkIndex: 2, quote: 'roughly a hundred customers', verified: false },
+        ],
+      }),
+    )
+    const toggle = screen.getByRole('button', { name: /2 sources/ })
+    expect(toggle).toHaveTextContent('1 not found word for word')
+    expect(toggle).toHaveTextContent('docpilot-mock · email v1')
+    expect(screen.queryByRole('list', { name: 'Sources' })).not.toBeInTheDocument()
+
+    await userEvent.click(toggle)
+    const list = screen.getByRole('list', { name: 'Sources' })
+    expect(list).toHaveTextContent('S1')
+    expect(list).toHaveTextContent('“DocPilot 1.0 launches on 1 March”')
+    expect(screen.getByLabelText('Quote found in the document')).toBeInTheDocument()
+    expect(screen.getByLabelText('Quote not found word for word in the document')).toBeInTheDocument()
+    expect(list).toHaveTextContent('Sources refer to the generated version')
+  })
+
+  it('says when a draft cites no sources', () => {
+    renderCard(communication({ citations: [] }))
+    expect(screen.getByRole('button', { name: /No sources cited/ })).toBeDisabled()
+  })
+
   it('shows the server error when an action fails', async () => {
     server.use(
       http.post(`/api/v1/communications/${EMAIL_ID}/reject`, () =>

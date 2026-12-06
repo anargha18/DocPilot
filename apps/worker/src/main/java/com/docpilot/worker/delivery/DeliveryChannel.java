@@ -13,8 +13,8 @@ public interface DeliveryChannel {
     /** Where the communication goes (recipient address, platform name); stored on the communication. */
     String destination(Communication communication);
 
-    /** Sends once (no retry) and returns the provider's message/post id. */
-    String send(Communication communication);
+    /** Sends once (no retry) and returns the provider's message/post id, and whether it was simulated. */
+    DeliveryReceipt send(Communication communication);
 
     CircuitBreaker circuitBreaker();
 

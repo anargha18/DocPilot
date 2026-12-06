@@ -1,4 +1,4 @@
-.PHONY: help env up up-infra up-build down restart logs ps build test build-images run-api run-worker web-install web-dev web-test web-build web-e2e openapi-update check-db k8s-apply k8s-delete clean
+.PHONY: help env up up-infra up-build down restart logs ps build test build-images run-api run-worker web-install web-dev web-test web-build web-e2e openapi-update evals evals-live check-db k8s-apply k8s-delete clean
 
 help:
 	@echo "DocPilot Development Commands:"
@@ -22,6 +22,8 @@ help:
 	@echo "  make web-build    - Production build of the web app"
 	@echo "  make web-e2e      - Playwright end-to-end flow against the running Compose stack"
 	@echo "  make openapi-update - Accept an API change: refresh web/openapi.json and the generated types"
+	@echo "  make evals        - AI evaluation dataset with the offline mock model (report: libs/ai/build/reports/evals)"
+	@echo "  make evals-live   - The same dataset against OpenAI (needs OPENAI_API_KEY; costs money)"
 	@echo "  make k8s-apply    - Apply Kubernetes manifests (kind/minikube/cluster)"
 	@echo "  make k8s-delete   - Delete Kubernetes resources"
 	@echo "  make clean        - Clean Gradle build artifacts"
@@ -38,7 +40,7 @@ up-build: .env
 	docker compose up -d --build
 
 up-infra: .env
-	docker compose up -d postgres kafka kafka-ui redis object-storage jaeger prometheus grafana
+	docker compose up -d postgres kafka kafka-ui redis object-storage jaeger mailpit prometheus grafana
 
 down:
 	docker compose down
@@ -101,3 +103,9 @@ k8s-delete:
 clean:
 	./gradlew clean
 
+evals:
+	./gradlew :libs:ai:evals
+
+evals-live:
+	@test -n "$$OPENAI_API_KEY" || (echo "Set OPENAI_API_KEY (and optionally OPENAI_CHAT_MODEL)"; exit 1)
+	./gradlew :libs:ai:evals -Pevals.live

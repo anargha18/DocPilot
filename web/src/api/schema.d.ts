@@ -4,6 +4,26 @@
  */
 
 export interface paths {
+    "/api/v1/admin/ai-usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * AI usage over the last days
+         * @description Totals per operation and model from ai_invocations, plus the most recent failed calls.
+         */
+        get: operations["usage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/dlq/messages": {
         parameters: {
             query?: never;
@@ -382,6 +402,64 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        AiFailedCall: {
+            /** Format: date-time */
+            at: string;
+            /** Format: uuid */
+            documentId: string | null;
+            error: string | null;
+            model: string | null;
+            /** @enum {string} */
+            operation: "ANALYSIS" | "ANALYSIS_SECTION" | "ANALYSIS_MERGE" | "EMAIL_GENERATION" | "SOCIAL_GENERATION";
+            promptVersion: string;
+        };
+        AiOperationUsage: {
+            /** Format: double */
+            avgLatencyMs: number;
+            /** Format: int64 */
+            calls: number;
+            costUsd: number | null;
+            /** Format: int64 */
+            failures: number;
+            model: string | null;
+            /** @enum {string} */
+            operation: "ANALYSIS" | "ANALYSIS_SECTION" | "ANALYSIS_MERGE" | "EMAIL_GENERATION" | "SOCIAL_GENERATION";
+            /** Format: int64 */
+            tokensIn: number;
+            /** Format: int64 */
+            tokensOut: number;
+        };
+        AiUsageResponse: {
+            byOperation: components["schemas"]["AiOperationUsage"][];
+            /** Format: int64 */
+            failedCalls: number;
+            recentFailures: components["schemas"]["AiFailedCall"][];
+            /** Format: date-time */
+            since: string;
+            /** Format: int64 */
+            tokensIn: number;
+            /** Format: int64 */
+            tokensOut: number;
+            /** Format: int64 */
+            totalCalls: number;
+            totalCostUsd: number;
+            /** Format: int64 */
+            unpricedCalls: number;
+        };
+        AnalysisProvenance: {
+            costUsd: number | null;
+            /** Format: int64 */
+            latencyMs: number | null;
+            model: string | null;
+            promptVersion: string | null;
+            /** Format: int32 */
+            sectionCount: number | null;
+            strategy: string | null;
+            /** Format: int32 */
+            tokensIn: number | null;
+            /** Format: int32 */
+            tokensOut: number | null;
+        };
         AuditEventResponse: {
             /** @enum {string} */
             action: "DOCUMENT_UPLOADED" | "DOCUMENT_ANALYZED" | "DOCUMENT_ANALYSIS_FAILED" | "COMMUNICATION_REQUESTED" | "COMMUNICATION_GENERATED" | "COMMUNICATION_GENERATION_FAILED" | "COMMUNICATION_EDITED" | "COMMUNICATION_APPROVED" | "COMMUNICATION_REJECTED" | "COMMUNICATION_SENT" | "COMMUNICATION_DELIVERY_FAILED";
@@ -409,17 +487,26 @@ export interface components {
             tokenType: string;
             user: components["schemas"]["UserResponse"];
         };
+        CitationResponse: {
+            /** Format: int32 */
+            chunkIndex: number;
+            quote: string;
+            sourceId: string;
+            verified: boolean;
+        };
         CommunicationResponse: {
             /** Format: date-time */
             approvedAt: string | null;
             /** Format: uuid */
             approvedBy: string | null;
             body: string | null;
+            citations: components["schemas"]["CitationResponse"][];
             correlationId: string | null;
             /** Format: date-time */
             createdAt: string;
             /** Format: int32 */
             deliveryAttempts: number;
+            deliverySimulated: boolean;
             destination: string | null;
             /** Format: uuid */
             documentId: string;
@@ -429,6 +516,8 @@ export interface components {
             failureReason: string | null;
             /** Format: uuid */
             id: string;
+            model: string | null;
+            promptVersion: string | null;
             /** Format: date-time */
             sentAt: string | null;
             /** @enum {string} */
@@ -481,6 +570,7 @@ export interface components {
             analyzedAt: string;
             category: string | null;
             keyFacts: string[];
+            provenance: components["schemas"]["AnalysisProvenance"] | null;
             summary: string;
         };
         DocumentResponse: {
@@ -562,6 +652,29 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    usage: {
+        parameters: {
+            query?: {
+                /** @description Period in days, 1 to 90 (default 7) */
+                days?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AiUsageResponse"];
+                };
+            };
+        };
+    };
     inspectMessages: {
         parameters: {
             query: {

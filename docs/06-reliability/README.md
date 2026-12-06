@@ -76,6 +76,8 @@ Exactly **one** layer retries any given call (F-09):
 | Call | Retried by | Notes |
 |---|---|---|
 | Anything inside a Kafka consumer (download, embeddings, LLM analysis and generation, SMTP, X API) | Kafka `DefaultErrorHandler`: exponential backoff, 3 attempts, then `<topic>.dlq` | No in-process retry inside consumers. |
+| OpenAI client (Spring AI) | none: `spring.ai.openai.max-retries: 0` | Spring AI's default of 3 client retries would multiply every Kafka attempt (Phase 7). |
+| Document over `docpilot.ai.analysis.max-input-tokens` | not retried: `DocumentTooLargeException` is a not-retryable exception of the error handler | Checked before embedding and model calls; the document is `FAILED` with the reason, the record goes to the DLQ after one attempt. |
 | SMTP / X API | (same) plus Resilience4j circuit breaker and time limiter per channel | Each attempt is a single call; the time limiter (5 s) cancels it via `Future.cancel(true)`. |
 | Object storage | AWS SDK standard retry strategy | |
 

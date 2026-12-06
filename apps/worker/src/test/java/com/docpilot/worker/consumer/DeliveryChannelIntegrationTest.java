@@ -255,8 +255,11 @@ class DeliveryChannelIntegrationTest {
             assertThat(updated.getStatus()).isEqualTo(CommunicationStatus.SENT);
         });
 
-        // Verify X API client called
+        // Verify X API client called; the default client is the labelled simulator (F-20)
         verify(xApiClient, atLeastOnce()).postTweet(anyString());
+        Communication sent = communicationRepository.findById(comm.getId()).orElseThrow();
+        assertThat(sent.isDeliverySimulated()).isTrue();
+        assertThat(sent.getExternalId()).startsWith("simulated-");
 
         // Verify audit trail
         List<AuditEvent> logs = auditEventRepository.findByDocumentIdOrderByIdAsc(doc.getId());
@@ -381,7 +384,7 @@ class DeliveryChannelIntegrationTest {
         // Mock XApiClient to hang longer than configured 2s timeout
         org.mockito.Mockito.doAnswer(invocation -> {
             Thread.sleep(2500);
-            return "tweet-late";
+            return com.docpilot.worker.delivery.DeliveryReceipt.simulated("simulated-late");
         }).when(xApiClient).postTweet(anyString());
 
         DeliveryOutcome result = deliveryService.deliver(CommunicationType.SOCIAL, comm.getId(), UUID.randomUUID().toString(), "test-consumer");

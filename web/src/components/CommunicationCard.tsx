@@ -1,10 +1,10 @@
-import { Check, History, Mail, Pencil, RotateCcw, Send, Share2, X } from 'lucide-react'
+import { BadgeCheck, Check, ChevronDown, CircleAlert, History, Mail, Pencil, Quote, RotateCcw, Send, Share2, X } from 'lucide-react'
 import { useState } from 'react'
 import { errorMessage } from '../api/errors'
 import { useCommunicationAction, useEditCommunication, useRevisions } from '../api/queries'
 import type { CommunicationResponse } from '../api/types'
 import { cn } from '../lib/cn'
-import { formatDateTime, formatRelative } from '../lib/format'
+import { formatDateTime, formatRelative, promptLabel } from '../lib/format'
 import { CommunicationStatusBadge } from './StatusBadge'
 import { Alert, Button, Card, Field, Input, Skeleton, Spinner, Textarea } from './ui'
 
@@ -32,6 +32,7 @@ export function CommunicationCard({ communication }: { communication: Communicat
         ) : (
           <>
             <Content communication={communication} />
+            <Sources communication={communication} />
             <StatusDetails communication={communication} />
             <Actions communication={communication} onEdit={() => setEditing(true)} />
           </>
@@ -87,6 +88,63 @@ function Content({ communication }: { communication: CommunicationResponse }) {
   )
 }
 
+/** Evidence for the generated text (Phase 7): which chunks of the document it is based on. */
+function Sources({ communication }: { communication: CommunicationResponse }) {
+  const [open, setOpen] = useState(false)
+  if (communication.body === null) return null
+  const citations = communication.citations
+  const unverified = citations.filter((citation) => !citation.verified).length
+  return (
+    <div className="rounded-lg bg-slate-50 px-3 py-2 ring-1 ring-slate-200">
+      <button
+        type="button"
+        className="flex w-full items-center gap-2 text-left text-xs text-slate-600"
+        aria-expanded={open}
+        disabled={citations.length === 0}
+        onClick={() => setOpen((value) => !value)}
+      >
+        <Quote aria-hidden className="size-3.5 text-slate-400" />
+        <span className="font-medium">
+          {citations.length === 0 ? 'No sources cited' : `${citations.length} ${citations.length === 1 ? 'source' : 'sources'}`}
+        </span>
+        {unverified > 0 ? <span className="text-amber-700">· {unverified} not found word for word</span> : null}
+        {communication.model ? (
+          <span className="ml-auto truncate text-slate-400" title={communication.promptVersion ?? undefined}>
+            {communication.model}
+            {communication.promptVersion ? ` · ${promptLabel(communication.promptVersion)}` : ''}
+          </span>
+        ) : null}
+        {citations.length > 0 ? (
+          <ChevronDown aria-hidden className={cn('size-3.5 shrink-0 text-slate-400 transition', open && 'rotate-180')} />
+        ) : null}
+      </button>
+      {open ? (
+        <ul className="mt-2 space-y-2" aria-label="Sources">
+          {communication.editCount > 0 ? (
+            <li className="text-xs text-slate-500">Sources refer to the generated version, before your edit.</li>
+          ) : null}
+          {citations.map((citation, index) => (
+            <li key={index} className="flex gap-2 text-sm">
+              <span
+                className="h-fit shrink-0 rounded bg-white px-1.5 py-0.5 font-mono text-xs text-slate-600 ring-1 ring-slate-200"
+                title={`Part ${citation.chunkIndex + 1} of the document`}
+              >
+                {citation.sourceId}
+              </span>
+              <span className="text-slate-700">“{citation.quote}”</span>
+              {citation.verified ? (
+                <BadgeCheck aria-label="Quote found in the document" className="size-4 shrink-0 text-emerald-600" />
+              ) : (
+                <CircleAlert aria-label="Quote not found word for word in the document" className="size-4 shrink-0 text-amber-600" />
+              )}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </div>
+  )
+}
+
 function StatusDetails({ communication }: { communication: CommunicationResponse }) {
   switch (communication.status) {
     case 'GENERATION_FAILED':
@@ -99,6 +157,15 @@ function StatusDetails({ communication }: { communication: CommunicationResponse
     case 'SENDING':
       return <Alert tone="info">Approved. Delivery is in progress…</Alert>
     case 'SENT':
+      if (communication.deliverySimulated) {
+        // F-20: the X simulator publishes nothing; never present that as a real post
+        return (
+          <Alert tone="info">
+            <span className="font-medium">Simulated delivery:</span> not published to {communication.destination ?? 'X'}.
+            The X integration runs in simulator mode{communication.externalId ? ` · reference ${communication.externalId}` : ''}.
+          </Alert>
+        )
+      }
       return (
         <Alert tone="success">
           Sent {communication.sentAt ? formatRelative(communication.sentAt) : ''}

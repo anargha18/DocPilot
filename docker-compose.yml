@@ -104,6 +104,23 @@ services:
       - "4317:4317"
       - "4318:4318"
 
+  # Local SMTP server with a web UI (F-20): the worker's emails are delivered here, never to real inboxes.
+  # UI and REST API: http://localhost:8025
+  mailpit:
+    image: axllent/mailpit:v1.34.0
+    container_name: docpilot-mailpit
+    restart: unless-stopped
+    ports:
+      - "8025:8025"
+      - "1025:1025"
+    environment:
+      MP_MAX_MESSAGES: 1000
+    healthcheck:
+      test: ["CMD", "/mailpit", "readyz"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
   docpilot-api:
     build:
       context: .
@@ -195,9 +212,24 @@ services:
       DOCPILOT_STORAGE_SECRET_KEY: ${DOCPILOT_STORAGE_SECRET_KEY:?Run scripts/init-env.sh to create .env}
       DOCPILOT_STORAGE_BUCKET: docpilot-documents
       OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
-      DOCPILOT_AI_MOCK: "true"
+      # Offline mock model by default; DOCPILOT_AI_MOCK=false + OPENAI_API_KEY in .env uses OpenAI
+      DOCPILOT_AI_MOCK: ${DOCPILOT_AI_MOCK:-true}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-mock-key}
+      # Extra worker settings as JSON, e.g. the chat model and its price (docs/05-ai/README.md#configuration)
+      SPRING_APPLICATION_JSON: ${DOCPILOT_WORKER_CONFIG_JSON:-}
+      # Emails go to Mailpit (F-20)
+      SPRING_MAIL_HOST: mailpit
+      SPRING_MAIL_PORT: "1025"
+      # X: labelled simulator unless DOCPILOT_X_MODE=api and the four X_* credentials are set
+      DOCPILOT_X_MODE: ${DOCPILOT_X_MODE:-simulator}
+      X_API_KEY: ${X_API_KEY:-}
+      X_API_SECRET: ${X_API_SECRET:-}
+      X_ACCESS_TOKEN: ${X_ACCESS_TOKEN:-}
+      X_ACCESS_TOKEN_SECRET: ${X_ACCESS_TOKEN_SECRET:-}
     depends_on:
       postgres:
+        condition: service_healthy
+      mailpit:
         condition: service_healthy
       kafka:
         condition: service_healthy

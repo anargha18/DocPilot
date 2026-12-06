@@ -36,6 +36,10 @@ export const routes: RouteObject[] = [
                     path: '/admin/dlq',
                     lazy: async () => ({ Component: (await import('./pages/AdminDlqPage')).AdminDlqPage }),
                   },
+                  {
+                    path: '/admin/ai-usage',
+                    lazy: async () => ({ Component: (await import('./pages/AdminAiUsagePage')).AdminAiUsagePage }),
+                  },
                 ],
               },
               { path: '*', element: <NotFoundPage /> },

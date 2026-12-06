@@ -14,7 +14,13 @@ import com.docpilot.messaging.idempotency.IdempotentConsumerService;
 import com.docpilot.messaging.outbox.OutboxWriter;
 import com.docpilot.persistence.CommunicationRepository;
 import com.docpilot.persistence.DocumentAnalysisRepository;
-import com.docpilot.ai.DocumentEmbeddingService;
+import com.docpilot.ai.AiUsage;
+import com.docpilot.ai.generation.CommunicationWriter;
+import com.docpilot.ai.generation.Draft;
+import com.docpilot.ai.generation.DraftRequest;
+import com.docpilot.ai.generation.GroundingRetriever;
+import com.docpilot.ai.generation.GroundingSource;
+import com.docpilot.ai.generation.ValidatedCitation;
 import com.docpilot.domain.testsupport.DomainFixtures;
 import com.docpilot.persistence.testsupport.NoOpTransactionManager;
 import org.junit.jupiter.api.BeforeEach;
@@ -24,7 +30,9 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
-import org.springframework.ai.chat.client.ChatClient;
+import tools.jackson.databind.json.JsonMapper;
+
+import java.math.BigDecimal;
 
 import java.util.List;
 import java.util.Optional;
@@ -65,16 +73,14 @@ class ContentGenerationServiceTest {
     private IdempotentConsumerService idempotentConsumerService;
 
     @Mock
-    private DocumentEmbeddingService documentEmbeddingService;
+    private GroundingRetriever groundingRetriever;
 
     @Mock
-    private ChatClient chatClient;
+    private CommunicationWriter communicationWriter;
 
-    @Mock
-    private ChatClient.ChatClientRequestSpec requestSpec;
-
-    @Mock
-    private ChatClient.CallResponseSpec callResponseSpec;
+    private static final AiUsage USAGE = new AiUsage("model-x", "email.v1@0123456789ab", 900, 150, 1200,
+            new BigDecimal("0.000600"));
+    private static final List<GroundingSource> SOURCES = List.of(GroundingSource.of(2, "Target is 20% growth."));
 
     private ContentGenerationService service;
     private Document document;
@@ -82,10 +88,11 @@ class ContentGenerationServiceTest {
     @BeforeEach
     void setUp() {
         service = new ContentGenerationService(communicationRepository, documentAnalysisRepository, auditTrail,
-                outboxWriter, idempotentConsumerService, documentEmbeddingService, chatClient, new NoOpTransactionManager());
+                outboxWriter, idempotentConsumerService, groundingRetriever, communicationWriter,
+                JsonMapper.builder().build(), new NoOpTransactionManager());
         document = DomainFixtures.withId(DomainFixtures.readyDocument("memo.pdf"));
         DocumentAnalysis analysis = DocumentAnalysis.of(document);
-        analysis.update("Strategic targets for FY27", "Annual strategic plan", "EXECUTIVE", "[]", null);
+        analysis.update("Strategic targets for FY27", "Annual strategic plan", "REPORT", "[\"20% growth\"]", null);
         lenient().when(documentAnalysisRepository.findByDocumentId(document.getId())).thenReturn(Optional.of(analysis));
         lenient().when(communicationRepository.save(any(Communication.class))).thenAnswer(i -> i.getArgument(0));
     }
@@ -100,28 +107,33 @@ class ContentGenerationServiceTest {
         return stored(Communication.request(document, type, "formal", null, "corr-1"));
     }
 
-    private void stubChat(String content) {
-        when(chatClient.prompt()).thenReturn(requestSpec);
-        when(requestSpec.system(anyString())).thenReturn(requestSpec);
-        when(requestSpec.user(anyString())).thenReturn(requestSpec);
-        when(requestSpec.call()).thenReturn(callResponseSpec);
-        when(callResponseSpec.content()).thenReturn(content);
+    private void stubSources() {
+        when(groundingRetriever.sources(document.getId(), "Strategic targets for FY27", List.of("20% growth")))
+                .thenReturn(SOURCES);
     }
 
     @Test
-    @DisplayName("Email: subject split from the body, DRAFT with revision 1, event claimed, audited, communication.generated queued")
+    @DisplayName("Email: structured draft stored as DRAFT revision 1 with model, prompt version and citations; audited; communication.generated queued")
     @SuppressWarnings("unchecked")
     void generatesEmailDraft() {
         Communication comm = requested(CommunicationType.EMAIL);
-        when(documentEmbeddingService.similaritySearchByDocument(any(UUID.class), anyString(), anyInt()))
-                .thenReturn(List.of(new org.springframework.ai.document.Document("Target is 20% growth")));
-        stubChat("Subject: FY27 Targets\n\nDear Team, our goal is 20% growth.");
+        stubSources();
+        ArgumentCaptor<DraftRequest> request = ArgumentCaptor.forClass(DraftRequest.class);
+        when(communicationWriter.writeEmail(request.capture())).thenReturn(new Draft("FY27 Targets",
+                "Dear Team, our goal is 20% growth.", List.of(new ValidatedCitation("S3", 2, "Target is 20% growth", true)),
+                false, 1, USAGE));
 
         Communication result = service.generate(comm.getId(), "evt-1", CONSUMER);
 
+        assertThat(request.getValue().sources()).isEqualTo(SOURCES);
+        assertThat(request.getValue().tone()).isEqualTo("formal");
+        assertThat(request.getValue().communicationId()).isEqualTo(comm.getId());
         assertThat(result.getStatus()).isEqualTo(CommunicationStatus.DRAFT);
         assertThat(result.getSubject()).isEqualTo("FY27 Targets");
         assertThat(result.getBody()).isEqualTo("Dear Team, our goal is 20% growth.");
+        assertThat(result.getModel()).isEqualTo("model-x");
+        assertThat(result.getPromptVersion()).isEqualTo("email.v1@0123456789ab");
+        assertThat(result.getCitationsJson()).contains("\"sourceId\":\"S3\"", "\"chunkIndex\":2", "\"verified\":true");
         assertThat(result.getGenerationAttempts()).isEqualTo(1);
         assertThat(result.getRevisions()).hasSize(1);
         assertThat(document.getStatus()).isEqualTo(DocumentStatus.READY);
@@ -137,15 +149,18 @@ class ContentGenerationServiceTest {
     }
 
     @Test
-    @DisplayName("Social: a post over 280 characters is truncated")
-    void truncatesSocialPost() {
+    @DisplayName("Social: written with the platform limit; no subject")
+    void writesSocialPost() {
         Communication comm = requested(CommunicationType.SOCIAL);
-        stubChat("X".repeat(300));
+        stubSources();
+        when(communicationWriter.writeSocial(any(DraftRequest.class), eq(Communication.SOCIAL_MAX_CHARS)))
+                .thenReturn(new Draft(null, "FY27: 20% growth #DocPilot", List.of(), false, 0, USAGE));
 
         Communication result = service.generate(comm.getId(), "evt-2", CONSUMER);
 
-        assertThat(result.getBody()).hasSizeLessThanOrEqualTo(280).endsWith("...");
+        assertThat(result.getBody()).isEqualTo("FY27: 20% growth #DocPilot");
         assertThat(result.getSubject()).isNull();
+        assertThat(result.getCitationsJson()).isEqualTo("[]");
     }
 
     @Test
@@ -154,14 +169,15 @@ class ContentGenerationServiceTest {
         Communication draft = stored(DomainFixtures.emailDraft(document));
 
         assertThat(service.generate(draft.getId(), "evt-3", CONSUMER)).isNull();
-        verifyNoInteractions(chatClient, outboxWriter, idempotentConsumerService);
+        verifyNoInteractions(communicationWriter, groundingRetriever, outboxWriter, idempotentConsumerService);
     }
 
     @Test
     @DisplayName("An AI failure records GENERATION_FAILED (audit + communication.generation-failed) and is rethrown for Kafka")
     void recordsFailureAndRethrows() {
         Communication comm = requested(CommunicationType.EMAIL);
-        when(chatClient.prompt()).thenThrow(new IllegalStateException("provider down"));
+        stubSources();
+        when(communicationWriter.writeEmail(any())).thenThrow(new IllegalStateException("provider down"));
 
         assertThatThrownBy(() -> service.generate(comm.getId(), "evt-4", CONSUMER))
                 .isInstanceOf(IllegalStateException.class).hasMessage("provider down");
@@ -180,7 +196,9 @@ class ContentGenerationServiceTest {
         Communication comm = requested(CommunicationType.SOCIAL);
         comm.startGeneration();
         comm.markGenerationFailed("timeout");
-        stubChat("Second time lucky #DocPilot");
+        stubSources();
+        when(communicationWriter.writeSocial(any(), anyInt()))
+                .thenReturn(new Draft(null, "Second time lucky #DocPilot", List.of(), false, 0, USAGE));
 
         Communication result = service.generate(comm.getId(), "evt-5", CONSUMER);
 

@@ -119,7 +119,7 @@ class DeliveryServiceTest {
 
         assertThat(deliveryService.deliver(CommunicationType.EMAIL, id, "evt-1", "email-consumer"))
                 .isEqualTo(DeliveryOutcome.SENT);
-        verify(deliveryState).markSent(id, "evt-1", "email-consumer", RECIPIENT, "msg-123");
+        verify(deliveryState).markSent(id, "evt-1", "email-consumer", RECIPIENT, DeliveryReceipt.real("msg-123"));
         verify(deliveryState, never()).markFailed(any(), anyString());
     }
 
@@ -136,16 +136,16 @@ class DeliveryServiceTest {
     }
 
     @Test
-    @DisplayName("Social: the body is posted; SENT recorded with platform and post id")
+    @DisplayName("Social: the body is posted; SENT recorded with platform, post id and the simulator label")
     void social_MarksSent() {
         UUID id = UUID.randomUUID();
         when(deliveryState.claimForSending(id, CommunicationType.SOCIAL))
                 .thenReturn(Optional.of(claimed(id, CommunicationType.SOCIAL, null, "Launch day! #DocPilot")));
-        when(xApiClient.postTweet("Launch day! #DocPilot")).thenReturn("tweet-1");
+        when(xApiClient.postTweet("Launch day! #DocPilot")).thenReturn(DeliveryReceipt.simulated("simulated-1"));
 
         assertThat(deliveryService.deliver(CommunicationType.SOCIAL, id, "evt-2", "social-consumer"))
                 .isEqualTo(DeliveryOutcome.SENT);
-        verify(deliveryState).markSent(id, "evt-2", "social-consumer", "X", "tweet-1");
+        verify(deliveryState).markSent(id, "evt-2", "social-consumer", "X", DeliveryReceipt.simulated("simulated-1"));
     }
 
     @Test

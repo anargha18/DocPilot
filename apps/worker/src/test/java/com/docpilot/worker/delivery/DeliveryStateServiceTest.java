@@ -115,11 +115,12 @@ class DeliveryStateServiceTest {
         Communication c = stored(CommunicationType.EMAIL, CommunicationStatus.SENDING);
         Instant before = Instant.now();
 
-        service.markSent(c.getId(), "evt-9", "email-consumer", "team@x.com", "msg-1");
+        service.markSent(c.getId(), "evt-9", "email-consumer", "team@x.com", DeliveryReceipt.real("msg-1"));
 
         assertThat(c.getStatus()).isEqualTo(CommunicationStatus.SENT);
         assertThat(c.getDestination()).isEqualTo("team@x.com");
         assertThat(c.getExternalId()).isEqualTo("msg-1");
+        assertThat(c.isDeliverySimulated()).isFalse();
         assertThat(c.getSentAt()).isAfterOrEqualTo(before);
         assertThat(c.getDocument().getStatus()).isEqualTo(DocumentStatus.READY);
         verify(idempotentConsumerService).tryClaim("evt-9", "email-consumer");

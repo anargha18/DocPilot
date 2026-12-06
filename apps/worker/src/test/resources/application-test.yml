@@ -48,8 +48,7 @@ docpilot:
       from: notifications@docpilot.com
       default-recipient: team@docpilot.com
     x:
-      bearer-token: test-token
-      api-url: https://api.twitter.com/2/tweets
+      mode: simulator
   email-consumer:
     enabled: true
   social-consumer:

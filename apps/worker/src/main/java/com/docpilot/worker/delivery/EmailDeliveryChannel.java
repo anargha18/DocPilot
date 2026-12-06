@@ -38,10 +38,10 @@ public class EmailDeliveryChannel implements DeliveryChannel {
     }
 
     @Override
-    public String send(Communication communication) {
+    public DeliveryReceipt send(Communication communication) {
         String subject = communication.getSubject() != null && !communication.getSubject().isBlank()
                 ? communication.getSubject() : "DocPilot Notification: " + communication.getDocument().getFilename();
-        return emailSenderClient.send(defaultRecipient, subject, communication.getBody());
+        return DeliveryReceipt.real(emailSenderClient.send(defaultRecipient, subject, communication.getBody()));
     }
 
     @Override

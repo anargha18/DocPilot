@@ -209,6 +209,7 @@ docker compose ps
 | **Grafana** | `3000` | Metric Visualizations & Dashboards | [http://localhost:3000](http://localhost:3000) (`admin` / `GRAFANA_ADMIN_PASSWORD` from `.env`; anonymous viewers allowed) |
 | **Prometheus** | `9090` | Timeseries Metrics Scraper | [http://localhost:9090](http://localhost:9090) |
 | **Jaeger** | `16686` | Distributed Tracing Dashboard | [http://localhost:16686](http://localhost:16686) |
+| **Mailpit** | `8025` (UI/API), `1025` (SMTP) | Local mail server: every email the worker sends lands here | [http://localhost:8025](http://localhost:8025) |
 
 ---
 
@@ -334,7 +335,7 @@ curl -s -X POST "http://localhost:8080/api/v1/communications/$COMM_ID/approve" \
   -H "Authorization: Bearer $TOKEN" | jq .
 ```
 
-The transactional outbox publishes `communication.approved`, and `docpilot-worker` dispatches the message via SMTP or X API.
+The transactional outbox publishes `communication.approved`, and `docpilot-worker` dispatches the message: emails via SMTP (to Mailpit in Compose, http://localhost:8025), social posts to the X simulator by default (`deliverySimulated: true`, nothing is published) or to the X API v2 with `DOCPILOT_X_MODE=api` (see [docs/05-ai](docs/05-ai/README.md#x-delivery)).
 
 ### 7. Audit Activity Trail
 

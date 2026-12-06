@@ -81,10 +81,11 @@ public class DeliveryStateService {
 
     @Transactional
     public void markSent(UUID communicationId, String eventId, String consumerName,
-                         String destination, String externalId) {
+                         String destination, DeliveryReceipt receipt) {
         Communication comm = load(communicationId);
         Instant now = Instant.now();
-        comm.markSent(destination, externalId, now);
+        String externalId = receipt.externalId();
+        comm.markSent(destination, externalId, receipt.simulated(), now);
         communicationRepository.save(comm);
 
         if (eventId != null) {
@@ -96,8 +97,9 @@ public class DeliveryStateService {
         details.put("destination", destination);
         details.put("externalId", externalId);
         details.put("attempt", comm.getDeliveryAttempts());
+        details.put("simulated", receipt.simulated());
         auditTrail.communication(comm, AuditAction.COMMUNICATION_SENT,
-                comm.getType() + " sent to " + destination, details);
+                comm.getType() + " sent to " + destination + (receipt.simulated() ? " (simulated)" : ""), details);
 
         String correlationId = correlationId(comm);
         UUID documentId = comm.getDocumentId();

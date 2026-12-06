@@ -22,6 +22,7 @@ export const keys = {
   activities: (id: string) => ['documents', id, 'activities'] as const,
   revisions: (communicationId: string) => ['communications', communicationId, 'revisions'] as const,
   dlq: (topic: string, max: number) => ['admin', 'dlq', topic, max] as const,
+  aiUsage: (days: number) => ['admin', 'ai-usage', days] as const,
 }
 
 const IN_PROGRESS: ReadonlySet<DocumentStatus> = new Set(['UPLOADED', 'PROCESSING'])
@@ -225,5 +226,16 @@ export function useReplayDlq() {
     mutationFn: (request: ReplayDlqRequest) =>
       unwrap(api.POST('/api/v1/admin/dlq/replay', { body: request })),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['admin', 'dlq'] }),
+  })
+}
+
+// ------------------------------------------------------------------------------------------------ admin: AI usage
+
+export const AI_USAGE_PERIODS = [1, 7, 30, 90] as const
+
+export function useAiUsage(days: number) {
+  return useQuery({
+    queryKey: keys.aiUsage(days),
+    queryFn: () => unwrap(api.GET('/api/v1/admin/ai-usage', { params: { query: { days } } })),
   })
 }

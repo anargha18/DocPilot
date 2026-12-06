@@ -11,6 +11,7 @@
 set -euo pipefail
 
 API="${1:-http://localhost:8080}"
+MAILPIT="${MAILPIT_URL:-http://localhost:8025}"
 MGMT="${2:-http://localhost:8090}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PASS=0
@@ -25,6 +26,18 @@ json() {
   python3 -c 'import sys, json
 try:
     v = json.load(sys.stdin).get(sys.argv[1])
+    print("null" if v is None else v)
+except Exception:
+    print("null")' "$1"
+}
+
+# Reads a dotted path from JSON on stdin: jpath a.b.0.c   (prints "null" if missing)
+jpath() {
+  python3 -c 'import sys, json
+try:
+    v = json.load(sys.stdin)
+    for part in sys.argv[1].split("."):
+        v = v[int(part)] if isinstance(v, list) else v.get(part)
     print("null" if v is None else v)
 except Exception:
     print("null")' "$1"
@@ -110,6 +123,11 @@ if S=$(wait_for "$API/api/v1/documents/$DOC_ID" status READY 90); then ok "docum
 CODE=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $TOKEN" "$API/api/v1/documents/00000000-0000-0000-0000-000000000000")
 [[ "$CODE" == "404" ]] && ok "unknown document returns 404" || bad "unknown document returned $CODE"
 
+ANALYSIS=$(curl -s -H "Authorization: Bearer $TOKEN" "$API/api/v1/documents/$DOC_ID/analysis")
+PV=$(echo "$ANALYSIS" | jpath provenance.promptVersion)
+[[ "$PV" == analysis.v1@* && "$(echo "$ANALYSIS" | jpath provenance.strategy)" == "SINGLE_PASS" ]] \
+  && ok "analysis provenance recorded ($PV, $(echo "$ANALYSIS" | jpath provenance.model))" || bad "analysis provenance missing: $PV"
+
 COUNT=$(curl -s -H "Authorization: Bearer $TOKEN" "$API/api/v1/documents?page=0&size=1" \
   | python3 -c 'import sys, json; print(len(json.load(sys.stdin)["items"]))')
 [[ "$COUNT" == "1" ]] && ok "document list is paginated" || bad "document list returned $COUNT items for size=1"
@@ -140,8 +158,13 @@ SOCIAL_ID=$(curl -s -X POST "$API/api/v1/documents/$DOC_ID/communications" -H "A
 [[ "$SOCIAL_ID" != "null" ]] && ok "social requested ($SOCIAL_ID)" || bad "social request failed"
 if S=$(wait_for "$API/api/v1/communications/$EMAIL_ID" status DRAFT 60); then ok "email draft generated"; else bad "email status $S"; fi
 if S=$(wait_for "$API/api/v1/communications/$SOCIAL_ID" status DRAFT 60); then ok "social draft generated"; else bad "social status $S"; fi
-[[ "$(curl -s -H "Authorization: Bearer $TOKEN" "$API/api/v1/communications/$EMAIL_ID" | json subject)" != "null" ]] \
-  && ok "email subject stored separately" || bad "email has no subject"
+EMAIL_DRAFT=$(curl -s -H "Authorization: Bearer $TOKEN" "$API/api/v1/communications/$EMAIL_ID")
+[[ "$(echo "$EMAIL_DRAFT" | json subject)" != "null" ]] && ok "email subject stored separately" || bad "email has no subject"
+[[ "$(echo "$EMAIL_DRAFT" | jpath citations.0.verified)" == "True" ]] \
+  && ok "email draft cites a source ($(echo "$EMAIL_DRAFT" | jpath citations.0.sourceId), quote verified)" \
+  || bad "email draft has no verified citation"
+[[ "$(echo "$EMAIL_DRAFT" | json promptVersion)" == email.v1@* ]] && ok "email prompt version recorded" \
+  || bad "email prompt version missing"
 
 step "Single edit"
 S=$(curl -s -X PATCH "$API/api/v1/communications/$EMAIL_ID" -H "Authorization: Bearer $TOKEN" \
@@ -165,12 +188,17 @@ done
 
 step "Delivery (worker)"
 if S=$(wait_for "$API/api/v1/communications/$SOCIAL_ID" status SENT 60); then ok "social post SENT"; else bad "social status $S"; fi
-EMAIL_STATUS=$(wait_for "$API/api/v1/communications/$EMAIL_ID" status SENT 30 || true)
-if [[ "$EMAIL_STATUS" == "SENT" ]]; then
-  ok "email SENT"
-else
-  echo "  [INFO] email status is $EMAIL_STATUS (expected while Compose has no SMTP server, finding F-20)"
-fi
+SOCIAL_SENT=$(curl -s -H "Authorization: Bearer $TOKEN" "$API/api/v1/communications/$SOCIAL_ID")
+[[ "$(echo "$SOCIAL_SENT" | json deliverySimulated)" == "True" && "$(echo "$SOCIAL_SENT" | json externalId)" == simulated-* ]] \
+  && ok "social post labelled as simulated (X simulator, F-20)" || bad "social post not labelled: $SOCIAL_SENT"
+if S=$(wait_for "$API/api/v1/communications/$EMAIL_ID" status SENT 30); then ok "email SENT (SMTP to Mailpit)"; else bad "email status $S"; fi
+FOUND=0
+for _ in $(seq 1 10); do
+  FOUND=$(curl -s "$MAILPIT/api/v1/search?query=subject:%22Smoke%20test%20subject%22" | json messages_count)
+  [[ "$FOUND" =~ ^[1-9] ]] && break
+  sleep 1
+done
+[[ "$FOUND" =~ ^[1-9] ]] && ok "email arrived in Mailpit ($MAILPIT)" || bad "email not found in Mailpit (count: $FOUND)"
 
 S=$(curl -s -H "Authorization: Bearer $TOKEN" "$API/api/v1/documents/$DOC_ID" | json status)
 [[ "$S" == "READY" ]] && ok "document still READY (separate lifecycle)" || bad "document status changed to $S"
@@ -200,6 +228,8 @@ if [[ -n "$ADMIN_EMAIL" && -n "$ADMIN_PASSWORD" ]]; then
   CODE=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $ADMIN_TOKEN" \
     "$API/api/v1/admin/dlq/messages?topic=document.uploaded.dlq")
   [[ "$CODE" == "200" ]] && ok "bootstrap ADMIN on admin endpoint -> 200" || bad "ADMIN on admin endpoint got $CODE"
+  CALLS=$(curl -s -H "Authorization: Bearer $ADMIN_TOKEN" "$API/api/v1/admin/ai-usage?days=1" | json totalCalls)
+  [[ "$CALLS" =~ ^[1-9] ]] && ok "AI usage visible to ADMIN ($CALLS calls today)" || bad "AI usage returned $CALLS calls"
 else
   echo "  [INFO] no bootstrap admin credentials found; admin check skipped"
 fi

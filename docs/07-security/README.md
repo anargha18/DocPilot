@@ -84,7 +84,7 @@ Configured under `docpilot.rate-limit.*`; `DOCPILOT_RATE_LIMIT_ENABLED=false` tu
 | Kubernetes | kustomize `secretGenerator` from git-ignored `k8s/secrets.env` (template `k8s/secrets.env.example`) |
 | Tests | Fixed test-only values in `application-test.yml` |
 
-Variables: `POSTGRES_PASSWORD`, `DOCPILOT_STORAGE_ACCESS_KEY`, `DOCPILOT_STORAGE_SECRET_KEY`, `DOCPILOT_JWT_SECRET`, `DOCPILOT_BOOTSTRAP_ADMIN_EMAIL`, `DOCPILOT_BOOTSTRAP_ADMIN_PASSWORD`, `GRAFANA_ADMIN_PASSWORD`, `OPENAI_API_KEY`.
+Variables: `POSTGRES_PASSWORD`, `DOCPILOT_STORAGE_ACCESS_KEY`, `DOCPILOT_STORAGE_SECRET_KEY`, `DOCPILOT_JWT_SECRET`, `DOCPILOT_BOOTSTRAP_ADMIN_EMAIL`, `DOCPILOT_BOOTSTRAP_ADMIN_PASSWORD`, `GRAFANA_ADMIN_PASSWORD`, `OPENAI_API_KEY`, and for real X posting `X_API_KEY`, `X_API_SECRET`, `X_ACCESS_TOKEN`, `X_ACCESS_TOKEN_SECRET` (OAuth 1.0a user context; the access token can post as that account, so treat it like a password). Untrusted document text reaches the model only inside escaped delimiters ([05-ai](../05-ai/README.md#prompt-injection-defence)).
 
 Secrets committed before Phase 5 (`docpilot_secret`, the old JWT secret, `password`) remain in git history; treat them as public and rotate them anywhere they were used.
 

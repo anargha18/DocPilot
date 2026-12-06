@@ -34,7 +34,7 @@ public class SocialDeliveryChannel implements DeliveryChannel {
     }
 
     @Override
-    public String send(Communication communication) {
+    public DeliveryReceipt send(Communication communication) {
         return xApiClient.postTweet(communication.getBody());
     }
 

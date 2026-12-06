@@ -10,7 +10,11 @@ import com.docpilot.messaging.event.DocumentAnalysisFailedEvent;
 import com.docpilot.messaging.event.DocumentAnalyzedEvent;
 import com.docpilot.messaging.event.KafkaTopics;
 import com.docpilot.messaging.idempotency.IdempotentConsumerService;
-import com.docpilot.ai.DocumentAnalysisResult;
+import com.docpilot.ai.AiUsage;
+import com.docpilot.ai.analysis.AnalysisOutcome;
+import com.docpilot.ai.analysis.DocumentAnalysisResult;
+import com.docpilot.ai.analysis.DocumentAnalyzer;
+import com.docpilot.domain.AiProvenance;
 import com.docpilot.observability.CorrelationContext;
 import com.docpilot.messaging.outbox.OutboxWriter;
 import com.docpilot.persistence.DocumentAnalysisRepository;
@@ -40,8 +44,9 @@ import java.util.UUID;
  * <ol>
  *   <li>Short transaction: move the document to PROCESSING. A document that is already READY is skipped
  *       (a duplicate or late redelivery must not pull it back).</li>
- *   <li>No transaction: download, extract text, replace vector chunks (idempotent per document), call the LLM.
- *       Slow external calls never hold a database connection.</li>
+ *   <li>No transaction: download, extract text, check the size (too large = permanent failure, before any
+ *       embedding or model cost), replace vector chunks (idempotent per document), analyse (single pass or
+ *       map-reduce, ADR-0011). Slow external calls never hold a database connection.</li>
  *   <li>One transaction: claim the event (idempotency), save the analysis, mark READY, audit event, outbox event.
  *       If the event was already processed the claim fails and everything rolls back.</li>
  * </ol>
@@ -57,7 +62,7 @@ public class DocumentAnalysisService {
     private final IdempotentConsumerService idempotentConsumerService;
     private final StorageService storageService;
     private final DocumentTextExtractor textExtractor;
-    private final AiAnalysisService aiAnalysisService;
+    private final DocumentAnalyzer documentAnalyzer;
     private final DocumentEmbeddingService embeddingService;
     private final ObjectMapper objectMapper;
     private final TransactionTemplate transactionTemplate;
@@ -69,7 +74,7 @@ public class DocumentAnalysisService {
                                    IdempotentConsumerService idempotentConsumerService,
                                    StorageService storageService,
                                    DocumentTextExtractor textExtractor,
-                                   AiAnalysisService aiAnalysisService,
+                                   DocumentAnalyzer documentAnalyzer,
                                    DocumentEmbeddingService embeddingService,
                                    ObjectMapper objectMapper,
                                    PlatformTransactionManager transactionManager) {
@@ -80,7 +85,7 @@ public class DocumentAnalysisService {
         this.idempotentConsumerService = idempotentConsumerService;
         this.storageService = storageService;
         this.textExtractor = textExtractor;
-        this.aiAnalysisService = aiAnalysisService;
+        this.documentAnalyzer = documentAnalyzer;
         this.embeddingService = embeddingService;
         this.objectMapper = objectMapper;
         this.transactionTemplate = new TransactionTemplate(transactionManager);
@@ -122,10 +127,13 @@ public class DocumentAnalysisService {
         } catch (IOException e) {
             throw new UncheckedIOException("Could not read document [" + documentId + "]", e);
         }
-        log.info("Extracted {} characters from document [{}]", text.length(), documentId);
+        int tokens = documentAnalyzer.requireWithinLimit(text);
+        log.info("Extracted {} characters (~{} tokens) from document [{}]", text.length(), tokens, documentId);
 
         embeddingService.replaceChunks(documentId, name, text);
-        DocumentAnalysisResult result = aiAnalysisService.analyzeDocument(text);
+        AnalysisOutcome outcome = documentAnalyzer.analyze(text, documentId, correlationId);
+        DocumentAnalysisResult result = outcome.result();
+        String category = result.category().name();
 
         // 3. Persist results + claim the event atomically
         return transactionTemplate.execute(status -> {
@@ -138,20 +146,27 @@ public class DocumentAnalysisService {
             List<String> keyFacts = result.keyFacts() != null ? result.keyFacts() : List.of();
             DocumentAnalysis analysis = documentAnalysisRepository.findByDocumentId(documentId)
                     .orElseGet(() -> DocumentAnalysis.of(document));
-            analysis.update(result.summary(), result.context(), result.category(),
+            analysis.update(result.summary(), result.context(), category,
                     objectMapper.writeValueAsString(keyFacts), objectMapper.writeValueAsString(result));
+            analysis.recordProvenance(provenance(outcome.usage()), outcome.strategy(), outcome.sectionCount());
             DocumentAnalysis saved = documentAnalysisRepository.save(analysis);
 
             document.markReady();
             documentRepository.save(document);
 
             Map<String, Object> details = new LinkedHashMap<>();
-            details.put("category", result.category());
+            details.put("category", category);
             details.put("summaryLength", result.summary() != null ? result.summary().length() : 0);
             details.put("keyFacts", keyFacts.size());
             details.put("textLength", text.length());
+            details.put("strategy", outcome.strategy());
+            details.put("sections", outcome.sectionCount());
+            details.put("model", outcome.usage().model());
+            details.put("promptVersion", outcome.usage().promptVersion());
+            details.put("tokensIn", outcome.usage().tokensIn());
+            details.put("tokensOut", outcome.usage().tokensOut());
             auditTrail.document(document, AuditAction.DOCUMENT_ANALYZED,
-                    "Document analyzed: category=" + result.category(), details);
+                    "Document analyzed: category=" + category, details);
 
             outboxWriter.append("DOCUMENT", documentId.toString(), KafkaTopics.DOCUMENT_ANALYZED,
                     newEventId -> DocumentAnalyzedEvent.builder()
@@ -159,7 +174,7 @@ public class DocumentAnalysisService {
                             .documentId(documentId)
                             .correlationId(correlationId)
                             .summary(result.summary())
-                            .category(result.category())
+                            .category(category)
                             .extractedContext(result.context())
                             .keyFacts(result.keyFacts())
                             .analyzedAt(Instant.now())
@@ -199,5 +214,10 @@ public class DocumentAnalysisService {
                             .build(),
                     doc.getCorrelationId());
         });
+    }
+
+    static AiProvenance provenance(AiUsage usage) {
+        return new AiProvenance(usage.model(), usage.promptVersion(), usage.tokensIn(), usage.tokensOut(),
+                usage.latencyMs(), usage.costUsd());
     }
 }

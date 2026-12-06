@@ -1,6 +1,8 @@
 import { Sparkles } from 'lucide-react'
 import { errorMessage } from '../api/errors'
 import { useAnalysis } from '../api/queries'
+import type { AnalysisProvenance } from '../api/types'
+import { formatTokens, formatUsd, promptLabel } from '../lib/format'
 import { Alert, Card, CardHeader, Skeleton } from './ui'
 
 export function AnalysisPanel({ documentId }: { documentId: string }) {
@@ -45,9 +47,29 @@ export function AnalysisPanel({ documentId }: { documentId: string }) {
                 </ul>
               </div>
             ) : null}
+            {analysis.data.provenance ? <Provenance provenance={analysis.data.provenance} /> : null}
           </>
         )}
       </div>
     </Card>
+  )
+}
+
+/** How the analysis was produced (Phase 7): model, prompt version, strategy, tokens, cost. */
+function Provenance({ provenance }: { provenance: AnalysisProvenance }) {
+  const parts: string[] = []
+  if (provenance.model) parts.push(provenance.model)
+  if (provenance.promptVersion) parts.push(`prompt ${promptLabel(provenance.promptVersion)}`)
+  if (provenance.strategy === 'MAP_REDUCE') {
+    parts.push(`long document: ${provenance.sectionCount ?? '?'} sections analysed separately`)
+  }
+  if (provenance.tokensIn !== null && provenance.tokensOut !== null) {
+    parts.push(`${formatTokens(provenance.tokensIn + provenance.tokensOut)} tokens`)
+  }
+  if (provenance.costUsd !== null) parts.push(formatUsd(provenance.costUsd))
+  return (
+    <p className="border-t border-slate-100 pt-3 text-xs text-slate-400" title={provenance.promptVersion ?? undefined}>
+      {parts.join(' · ')}
+    </p>
   )
 }
