@@ -18,9 +18,9 @@
 | [06-reliability/](06-reliability/) | Outbox, idempotency, delivery state machine, retries/DLQ, failure modes | Available |
 | [07-security/](07-security/) | Authentication, authorization, rate limits, secrets, threat model | Available |
 | `08-observability/` | Logs, metrics, traces, dashboards | Planned (Phase 4) |
-| `09-frontend/` | Frontend architecture and UI flows | Planned (Phase 6) |
+| [09-frontend/](09-frontend/) | Web app: screens, flow, structure, workflow | Available |
 | `10-operations/` | Local dev, Compose, Kubernetes, configuration reference, runbooks | Planned (Phase 8) |
-| [adr/](adr/) | Architecture Decision Records | 9 accepted |
+| [adr/](adr/) | Architecture Decision Records | 10 accepted |
 | `interview-guide.md` | Talking points and trade-offs | Planned (Phase 9) |
 
 ## Keeping docs in sync

@@ -1,11 +1,13 @@
 # Current Architecture
 
-_Describes the code as of Phase 5 (2026-12-06). Decisions: [ADR-0001](../adr/0001-modular-monolith-plus-worker.md) (two deployables), [ADR-0007](../adr/0007-separate-lifecycles-rich-domain-model.md) (domain and schema), [ADR-0008](../adr/0008-async-generation-sse-modules-observation.md) (async generation, SSE, modules, observation), [ADR-0009](../adr/0009-security-tokens-ownership-limits.md) (security). Known defects reference the [architecture review](../review/2026-11-22-architecture-review.md)._
+_Describes the code as of Phase 6 (2026-12-06). Decisions: [ADR-0001](../adr/0001-modular-monolith-plus-worker.md) (two deployables), [ADR-0007](../adr/0007-separate-lifecycles-rich-domain-model.md) (domain and schema), [ADR-0008](../adr/0008-async-generation-sse-modules-observation.md) (async generation, SSE, modules, observation), [ADR-0009](../adr/0009-security-tokens-ownership-limits.md) (security), [ADR-0010](../adr/0010-web-app-stack-session-contract.md) (web app). Known defects reference the [architecture review](../review/2026-11-22-architecture-review.md)._
 
 ## Containers
 
 ```mermaid
 flowchart LR
+    browser[Browser] -->|HTML/JS, /api same origin| web[docpilot-web: nginx :4173]
+    web -->|proxy /api, SSE unbuffered| api
     client[REST client / Swagger UI] -->|REST + Bearer JWT, SSE; refresh cookie| api[docpilot-api :8080, actuator :8090]
     api -->|S3 API upload| s3[(S3-compatible storage: RustFS :9000)]
     api -->|JPA, outbox rows, Flyway owner| pg[(PostgreSQL 18 + pgvector :5432)]
@@ -45,6 +47,7 @@ flowchart BT
 | `libs/messaging` | `com.docpilot.messaging` | Event contracts + `KafkaTopics` + `InboundEvent`, `OutboxWriter` / `OutboxRelay` / `OutboxEvent`, `IdempotentConsumerService` / `ProcessedEvent`, Kafka config (topics, error handler, DLQ), DLQ inspect/replay, Kafka lag monitor. |
 | `libs/ai` | `com.docpilot.ai` | Spring AI configuration, mock chat/embedding models, `DocumentEmbeddingService` (pgvector `document_chunks`), `DocumentAnalysisResult`. Only the worker depends on it. |
 | `libs/storage` | `com.docpilot.storage` | `S3StorageService` (AWS SDK v2), properties, health indicator. Test fixture `S3TestContainer`. |
+| `web` (npm, not Gradle) | — | React SPA ([09-frontend](../09-frontend/README.md)); API types generated from `web/openapi.json`, which `OpenApiContractTest` keeps equal to the API's document. |
 | `apps/api` | `com.docpilot.api` | REST + SSE controllers, security (`security/`: resource-server JWT, refresh tokens, `AuthService`, `AuthenticatedUser`), rate limits (`ratelimit/`), upload validation (`upload/`), owner-scoped use-case services (`DocumentService`, `CommunicationRequestService`, `CommunicationReviewService`, `CommunicationQueryService`), SSE stream (`DocumentEventStream`, `PipelineEventListener`). Runs Flyway. |
 | `apps/worker` | `com.docpilot.worker` | Kafka consumers (analysis, generation, email, social), Tika extraction, AI analysis, `ContentGenerationService`, delivery (`DeliveryService` + `DeliveryChannel` per provider, `DeliveryStateService`, Resilience4j). Flyway disabled. |
 

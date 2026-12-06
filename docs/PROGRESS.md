@@ -7,8 +7,8 @@
 
 | | |
 |---|---|
-| **Last completed phase** | Phase 5 — Security: users, JWT access + rotating refresh tokens, ownership, rate limits, upload validation, CORS, secrets out of git (2026-12-06). Committed as `4d9deca` (Phase 4: `9858337`). |
-| **Next phase** | Phase 6 — Frontend (React + Vite in `web/`). **Waiting for owner approval.** |
+| **Last completed phase** | Phase 6 — Web app (React + Vite in `web/`), OpenAPI contract, nginx image (2026-12-06; not committed yet, waiting for owner review). Phase 5 is `4d9deca`. |
+| **Next phase** | Phase 7 — AI (structured outputs, prompt versioning, large documents, citations, evals; Mailpit; X client). **Waiting for owner approval.** |
 | **Open owner decision** | None |
 | **Branch** | `redesign` (one commit per phase; `main` untouched) |
 | **Findings list** | [review/2026-11-22-architecture-review.md](review/2026-11-22-architecture-review.md) (IDs `F-xx`, referenced below) |
@@ -23,6 +23,7 @@
 | LLM provider | Stay on OpenAI (through Spring AI) | [ADR-0004](adr/0004-llm-provider-openai.md) |
 | Spring Boot 4 | Upgrade **early** (Phase 1, before the redesign) | [ADR-0005](adr/0005-upgrade-spring-boot-4-early.md) |
 | Object storage (F-28) | AWS SDK v2 S3 client; RustFS locally (option 1) | [ADR-0006](adr/0006-object-storage-s3-api.md) |
+| Phase 6 design (2026-12-06) | React 19 + TS 6 + Vite 8 + TanStack Query + React Router 8 + Tailwind 4 (no component library), in-memory access token with refresh single-flight (Web Locks), fetch-based SSE, same-origin via Vite proxy / nginx, OpenAPI snapshot + generated client + contract test (owner approved the phase; details chosen in the phase) | [ADR-0010](adr/0010-web-app-stack-session-contract.md) |
 | Phase 5 design (2026-12-06) | Spring Security resource server (HS256), opaque rotating refresh token in an HttpOnly cookie with reuse detection, owner-only access with 404 (admins included), Redis rate limits failing open, Tika upload sniffing, management port, `.env` + kustomize `secretGenerator` (owner approved the phase; details chosen in the phase) | [ADR-0009](adr/0009-security-tokens-ownership-limits.md) |
 | Phase 4 design (2026-12-05) | Async generation (202) + SSE, ADR-0001 topic names, library modules + ArchUnit, API-only Flyway, Micrometer Observation (owner approved the phase; details chosen in the phase) | [ADR-0008](adr/0008-async-generation-sse-modules-observation.md) |
 | Phase 3 design (2026-12-05) | Separate document/communication lifecycles, rich domain model, schema V8 (owner approved the phase; details chosen in the phase) | [ADR-0007](adr/0007-separate-lifecycles-rich-domain-model.md) |
@@ -37,8 +38,8 @@
 | 3 | Domain + database redesign (separate document/communication state machines, rich domain model, new tables, migrations V8+); move remaining H2 tests to Postgres (F-26) | ✅ Done 2026-12-05 |
 | 4 | Async content generation + Server-Sent Events, module restructure (`apps/`, `libs/`), replace hand-written tracing with Micrometer Observation | ✅ Done 2026-12-05 (`9858337`) |
 | 5 | Security: `users` table, JWT access + refresh, ownership checks, rate limiting wired in, upload validation, CORS, secrets out of git | ✅ Done 2026-12-06 (`4d9deca`) |
-| 6 | Frontend: React + Vite app in `web/` | ⏳ Next (needs approval) |
-| 7 | AI: structured outputs, prompt versioning, large-document handling, citations, evaluation harness; Mailpit in Compose; X client real or labelled simulator | Pending |
+| 6 | Frontend: React + Vite app in `web/` | ✅ Done 2026-12-06 (uncommitted) |
+| 7 | AI: structured outputs, prompt versioning, large-document handling, citations, evaluation harness; Mailpit in Compose; X client real or labelled simulator | ⏳ Next (needs approval) |
 | 8 | CI (GitHub Actions), Helm/Kustomize overlays, KEDA autoscaling on Kafka lag | Pending |
 | 9 | Final documentation sync + interview guide | Pending |
 
@@ -287,12 +288,42 @@ Owner approved the phase ("start phase 5"). Design: [ADR-0009](adr/0009-security
 - Full suite: **215 / 215 passing** (domain 40, observability 6, persistence 15, messaging 18, storage 5, api 70, worker 61).
 - End-to-end on the Compose stack (`scripts/init-env.sh`, then `docker compose up -d --build --wait`; `.env` set to the existing volumes' old Postgres/RustFS passwords): Flyway applied **V10 to the existing Phase 4 database**: its 7 documents now belong to the disabled `legacy-owner@docpilot.invalid`; bootstrap admin created. `scripts/smoke-test.sh` → **41 passed, 0 failed**. Email FAILED as expected (no SMTP, F-20). Prometheus scrapes the API on `docpilot-api:8090` (target up); 8090 is published on 127.0.0.1 only; the application port serves no actuator endpoints.
 
+### 2026-12-06 — Phase 6: web app
+Owner approved the phase ("start phase 6"). Design: [ADR-0010](adr/0010-web-app-stack-session-contract.md). Overview: [09-frontend/README.md](09-frontend/README.md).
+
+**Web app (`web/`)**
+- React 19, TypeScript 6.0, Vite 8 (Node 26, `.nvmrc`), React Router 8 (pages other than the list lazy-loaded), TanStack Query 5, Tailwind 4 with a few own components, react-hook-form + zod, lucide icons. TypeScript 7 skipped: typescript-eslint/openapi-typescript do not support it yet (npm `overrides` widens openapi-typescript's TS peer).
+- Screens: sign in, register (password policy mirrored), document list + drag-and-drop upload (type/size checked first; 413/415/503 explained; polls while analysing), document page (live status over SSE, analysis, new draft with type/tone/platform, drafts with edit-once, two-step approve, reject, retry, generated-vs-edited history, activity timeline), dead letters (ADMIN: inspect + replay), not found.
+- Session: access token in memory only; restore via `/auth/refresh` on load; refresh single-flight per tab + Web Lock across tabs; refresh 30 s before expiry; one retry on 401 with the body buffered once; logout broadcast to other tabs; query cache cleared when the session ends.
+- SSE: fetch + `eventsource-parser` with `Authorization` header; snapshot seeds the cache, events invalidate queries; back-off 1/2/5/10 s; 403/404 stop.
+- Typed client: `openapi-fetch` + types generated from the committed `web/openapi.json` (`npm run api:types`).
+
+**API (for the web app)**
+- `GET /api/v1/documents/{id}/analysis` (summary, category, key facts; owner-scoped; 404 until analysed) — `DocumentAnalysisQueryService`.
+- OpenAPI contract: `OpenApiContractCustomizer` (response records: all fields required, JSpecify `@Nullable` → `type: [x, "null"]`; request records: non-`@Nullable` required; `ErrorResponse` schema on all 4xx/5xx), `springdoc.default-produces-media-type: application/json`, sorted keys; `OpenApiContractTest` compares the live document with `web/openapi.json` (`make openapi-update` accepts a change). `@Nullable` added to nullable DTO components. `DlqReplayResponse` replaces an untyped map.
+
+**Delivery**
+- `web/Dockerfile` (Node build → `nginx:1.31-alpine` as non-root user): serves the app, proxies `/api` with SSE settings, CSP and security headers, SPA fallback, `/healthz`. Compose service `docpilot-web` on **:4173**. Vite dev server on :5173 proxies `/api` too, so the browser always sees one origin.
+- Makefile: `web-install`, `web-dev`, `web-test`, `web-build`, `web-e2e`, `openapi-update`; `build-images` builds the web image. Root `.dockerignore` excludes `web/` from the JVM build context.
+- Bug found on the way: nginx's `$host` drops the port, so the API saw `Host: localhost` with `Origin: http://localhost:4173` and Spring's CORS filter rejected same-origin POSTs (403). The proxy now forwards `$http_host`.
+
+**Tests**: web — Vitest + Testing Library + MSW 3: session single-flight/401/5xx, token retry with body, refresh before expiry, error mapping, SSE parsing/404 stop/back-off, sign-in/registration/restore/sign-out/admin guard, list/upload/client-side and server rejections, document page, draft request, edit-once, 280-char limit, two-step approve, retry, delivery results. Playwright `e2e/flow.spec.ts` against Compose: register → sign in → upload → live analysis → social post → edit → approve → sent → email draft → reject → reload (session restored) → sign out. API — `OpenApiContractTest`, analysis endpoint in `OwnershipIntegrationTest` and `DocumentControllerTest`.
+
+#### Test results (Phase 6)
+- Backend `caffeinate -i ./gradlew test --continue`: **220 / 220 passing** (domain 40, observability 6, persistence 15, messaging 18, storage 5, api 75, worker 61).
+- Web `npm run lint && npm run typecheck && npm test`: clean, **38 / 38 passing**; `npm run build`: main bundle 394 kB (125 kB gzip), pages lazy.
+- End-to-end on the rebuilt Compose stack: `scripts/smoke-test.sh` **41 passed, 0 failed**; Playwright flow **1 / 1 passing** in Chromium (screenshots reviewed: list, document, drafts, confirmation, sent).
+
 ## Notes for the next session
 - Local default JDK is 17; Gradle auto-provisions JDK 25 through the foojay toolchain resolver. The Gradle daemon itself still runs on JDK 17 (fine for Gradle 9.9).
 - All tests run on PostgreSQL. Spring tests in api/worker must `@Import(PostgresTestDatabase.class)` (or `WorkerTestcontainers`); there is no datasource in the test profiles, so a missing import fails fast.
 - Tests are hermetic (only Docker is needed). Long unattended runs: `caffeinate -i ./gradlew test --continue`.
 - End-to-end check: `docker compose up -d --build --wait && scripts/smoke-test.sh`.
-- Phase 6 notes (frontend): log in with email; keep the access token in memory, call `POST /api/v1/auth/refresh` (cookie, `credentials: 'include'`) on 401 and never refresh in parallel (a concurrent refresh counts as reuse and ends the session). The cookie path is `/api/v1/auth`; the Vite dev server origin `http://localhost:5173` is the default CORS origin. SSE needs a fetch-based client to send the `Authorization` header (no token in URLs). SSE subscriptions are per API instance (in memory).
+- Phase 6 is not committed (all changes unstaged). Commit after owner review.
+- Web app: `cd web && nvm use` (Node 26). Unit tests run in jsdom with Node's fetch: MSW handlers cannot use `request.formData()` for files (read `request.text()`), and Vitest's jsdom bridge renames uploaded files to "blob". MSW 3 uses `onUnhandledFrame` (not `onUnhandledRequest`); the first matching handler wins.
+- API change that the web app sees → `make openapi-update`, then fix TypeScript errors; `OpenApiContractTest` fails until the snapshot is updated. Mark nullable DTO record components with JSpecify `@Nullable`.
+- Behind nginx all browser traffic reaches the API from one IP, so the per-IP auth rate limit (20/min) is shared until Phase 8 trusts `X-Forwarded-For`. Running the Playwright flow and the smoke test back to back can hit it.
+- Phase 8: web app into k8s (Ingress with `/` → web, `/api` → API on one host), CI for `web/` (lint, typecheck, test, build, e2e).
 - Secrets: `.env` (from `scripts/init-env.sh`) is required for Compose, `make run-*` and the `local` profile. Existing Postgres/RustFS volumes keep the passwords they were created with (`docpilot_secret` / `docpilot_storage_secret`): set those in `.env` or `docker compose down -v`. Secrets committed before Phase 5 stay in git history.
 - Test profiles add `classpath:db/testdata` to `spring.flyway.locations` (fixture owner `…0f1` via `afterMigrate.sql`); a new test context that overrides Flyway locations needs it too.
 - API test contexts still try to reach Kafka at startup (consider `spring.kafka.admin.auto-create=false` in test profiles).

@@ -1,5 +1,6 @@
 package com.docpilot.api.dto;
 
+import org.jspecify.annotations.Nullable;
 import com.docpilot.domain.AuditAction;
 import com.docpilot.domain.AuditEntityType;
 import com.docpilot.domain.AuditEvent;
@@ -17,7 +18,7 @@ public record AuditEventResponse(
         UUID entityId,
         AuditAction action,
         String actor,
-        String summary,
+        @Nullable String summary,
         JsonNode details,
         Instant occurredAt
 ) {

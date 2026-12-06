@@ -1,9 +1,11 @@
 package com.docpilot.api.controller;
 
 import com.docpilot.api.dto.AuditEventResponse;
+import com.docpilot.api.dto.DocumentAnalysisResponse;
 import com.docpilot.api.dto.DocumentResponse;
 import com.docpilot.api.dto.PageResponse;
 import com.docpilot.api.security.AuthenticatedUser;
+import com.docpilot.api.service.DocumentAnalysisQueryService;
 import com.docpilot.api.service.DocumentService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
@@ -35,6 +37,7 @@ import java.util.UUID;
 public class DocumentController {
 
     private final DocumentService documentService;
+    private final DocumentAnalysisQueryService analysisQueryService;
 
     @Operation(summary = "Upload a document",
             description = "Stores the file in object storage and queues it for asynchronous analysis. The type is "
@@ -70,6 +73,16 @@ public class DocumentController {
     public DocumentResponse getDocument(AuthenticatedUser user,
                                         @Parameter(description = "Document id") @PathVariable("id") UUID id) {
         return documentService.getDocument(user.id(), id);
+    }
+
+    @Operation(summary = "AI analysis of a document", description = "Summary, category and key facts.")
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "Analysis"),
+            @ApiResponse(responseCode = "404", description = "Document not found, or not analysed yet")
+    })
+    @GetMapping("/{id}/analysis")
+    public DocumentAnalysisResponse getAnalysis(AuthenticatedUser user, @PathVariable("id") UUID id) {
+        return analysisQueryService.getAnalysis(user.id(), id);
     }
 
     @Operation(summary = "Audit trail of a document",

@@ -6,12 +6,16 @@ import io.swagger.v3.oas.models.OpenAPI;
 import io.swagger.v3.oas.models.info.Contact;
 import io.swagger.v3.oas.models.info.Info;
 import io.swagger.v3.oas.models.info.License;
+import io.swagger.v3.oas.models.media.ObjectSchema;
+import io.swagger.v3.oas.models.media.StringSchema;
 import io.swagger.v3.oas.models.security.SecurityRequirement;
 import io.swagger.v3.oas.models.security.SecurityScheme;
 import io.swagger.v3.oas.models.servers.Server;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springdoc.core.utils.SpringDocUtils;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
+import tools.jackson.databind.JsonNode;
 
 import java.util.List;
 
@@ -22,7 +26,10 @@ public class OpenApiConfig {
 
     static {
         // Controllers receive the caller as a method parameter; it comes from the access token, not the request
-        SpringDocUtils.getConfig().addRequestWrapperToIgnore(AuthenticatedUser.class);
+        SpringDocUtils.getConfig().addRequestWrapperToIgnore(AuthenticatedUser.class)
+                // Free-form JSON (audit details) and the SSE stream are not Java object models
+                .replaceWithSchema(JsonNode.class, new ObjectSchema().additionalProperties(Boolean.TRUE).description("Free-form JSON object"))
+                .replaceWithSchema(SseEmitter.class, new StringSchema().description("text/event-stream"));
     }
 
     @Bean

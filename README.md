@@ -30,6 +30,7 @@ DocPilot was designed to showcase production-grade backend engineering and distr
 - **Data & Storage**: PostgreSQL 18 with `pgvector` HNSW indexing for cosine similarity retrieval, S3-compatible object storage (AWS SDK v2; RustFS locally, AWS S3 in the cloud) for document files, and Redis for distributed rate limiting.
 - **AI & RAG Integration**: Spring AI `ChatClient` with structured prompt templates, document parsing via Apache Tika, semantic text chunking, OpenAI embeddings, and similarity-grounded content generation.
 - **Cloud Native**: Multi-stage Docker builds producing lightweight Alpine JRE images running as non-root users, Kubernetes manifests with Kustomize, and health/liveness probes tied directly to Spring Boot Actuator.
+- **Web App**: React 19 + TypeScript single-page app (Vite, TanStack Query, Tailwind) with live status over fetch-based Server-Sent Events, an in-memory access token with silent refresh through the HttpOnly cookie, and an API client generated from the OpenAPI document and guarded by a contract test ([ADR-0010](docs/adr/0010-web-app-stack-session-contract.md)).
 - **Full-Stack Observability**: Structured JSON logging via Logstash, Prometheus metrics scraping, custom business metrics via Micrometer, Grafana dashboards, OpenTelemetry distributed tracing with Jaeger, and correlation ID propagation across HTTP headers and Kafka records.
 
 ---
@@ -102,7 +103,8 @@ DocPilot was designed to showcase production-grade backend engineering and distr
 
 ```text
 DocPilot/
-├── apps/api/v1/            # REST + Server-Sent Events, JWT security, use cases; the only Flyway/schema owner
+├── web/                 # React + TypeScript web app (Vite); nginx image proxies /api to the API
+├── apps/api/            # REST + Server-Sent Events, JWT security, use cases; the only Flyway/schema owner
 ├── apps/worker/         # Kafka consumers: analysis, generation (Spring AI + RAG), SMTP & social delivery
 ├── libs/domain/         # Entities and state machines (framework-free)
 ├── libs/persistence/    # Repositories, audit trail, Flyway migrations
@@ -159,13 +161,14 @@ When running the application, live OpenAPI 3.0 documentation and the interactive
 
 - **Java 25** (JDK). Gradle downloads it automatically through the toolchain resolver if it is not installed.
 - **Docker** and **Docker Compose**
+- *(Optional, web development)* **Node.js 26** (`web/.nvmrc`); the Compose image builds the web app itself
 - *(Optional)* **Kubernetes CLI (`kubectl`)** and **Kind / Minikube** for Kubernetes deployment
 
 ---
 
 ### Option 1: One-Command Full Stack (Docker Compose) — Recommended
 
-Start all 10 services (API, Worker, PostgreSQL + pgvector, Kafka KRaft, Kafka-UI, Redis, S3 object storage (RustFS), Prometheus, Grafana, Jaeger):
+Start all 11 services (web app, API, Worker, PostgreSQL + pgvector, Kafka KRaft, Kafka-UI, Redis, S3 object storage (RustFS), Prometheus, Grafana, Jaeger):
 
 ```bash
 # 1. Clone repository
@@ -193,6 +196,7 @@ docker compose ps
 
 | Service | Host Port | Purpose | UI / Health URL |
 |---|---|---|---|
+| **docpilot-web** | `4173` | **The web app** (nginx; proxies `/api` to the API) | [http://localhost:4173](http://localhost:4173) |
 | **docpilot-api** | `8080` | Core REST API & Swagger UI | [http://localhost:8080/swagger-ui.html](http://localhost:8080/swagger-ui.html) |
 | **docpilot-api management** | `8090` (127.0.0.1 only) | Actuator: health, Prometheus metrics | [http://localhost:8090/actuator/health](http://localhost:8090/actuator/health) |
 | **docpilot-worker** | `8081` | Asynchronous Kafka Worker & RAG | [http://localhost:8081/actuator/health](http://localhost:8081/actuator/health) |
@@ -226,9 +230,18 @@ make up-infra
 
 Both applications will bind to `localhost:8080` and `localhost:8081` using the `local` Spring profile, which reads the secrets from `.env` (the API's actuator is on `localhost:8090`).
 
+```bash
+# 4. Optional: the web app with hot reload on http://localhost:5173 (proxies /api to :8080)
+cd web && nvm use && npm ci && npm run dev
+```
+
+See [docs/09-frontend](docs/09-frontend/README.md) for the web app's structure and workflow.
+
 ---
 
 ## End-to-End Pipeline Walkthrough
+
+The easiest way is the web app at [http://localhost:4173](http://localhost:4173): create an account, upload a document, watch the analysis arrive live, generate a draft, edit it once and approve it. The same flow with `curl`:
 
 Once the stack is running, execute this step-by-step walkthrough to test the entire lifecycle:
 
@@ -338,16 +351,24 @@ curl -s -H "Authorization: Bearer $TOKEN" http://localhost:8080/api/v1/documents
 DocPilot maintains rigorous test coverage spanning unit tests, integration tests, and chaos recovery scenarios:
 
 ```bash
-# Run all tests across the multi-module project
+# Run all backend tests across the multi-module project (Docker needed for Testcontainers)
 ./gradlew test
+
+# Web app: lint, type-check, unit/component tests (Vitest + MSW)
+make web-test
+
+# End-to-end against the running Compose stack
+scripts/smoke-test.sh          # API flow with curl
+make web-e2e                   # the same flow in a real browser (Playwright)
 ```
 
 ### Test Coverage Breakdown
 
 - **Service Logic Unit Tests (JUnit 5 + Mockito)**:
   - `DocumentServiceTest`: File storage delegation, entity persistence, activity logging, outbox event serialization.
-  - `JwtServiceTest`: Token creation, expiration validation, claims parsing, role mapping, secret key hashing fallback.
-  - `DistributedRateLimiterTest`: Throttling thresholds, window expiration, fail-open resiliency.
+  - `AuthenticationIntegrationTest`, `OwnershipIntegrationTest`: registration, login, refresh rotation and reuse detection, roles, 404 for other users' resources on every endpoint.
+  - `RedisRateLimiterTest`, `RateLimitIntegrationTest`, `UploadValidatorTest`: rate limits (incl. fail-open), content-sniffed uploads.
+  - `OpenApiContractTest`: the API's OpenAPI document matches `web/openapi.json`, from which the web client's types are generated.
   - `CommunicationReviewServiceTest`: Single-round edit enforcement, draft status checks, 280-char limit for social media, outbox dispatch.
   - `ContentGenerationServiceTest`: Asynchronous generation states, RAG chunk retrieval, LLM call, failure recording, outbox events.
   - `DlqManagementServiceTest`: DLQ consumer inspection, target topic auto-resolution, replay dispatch.
@@ -360,7 +381,9 @@ DocPilot maintains rigorous test coverage spanning unit tests, integration tests
   - **PostgreSQL + pgvector**: `AbstractPostgresRepositoryTest`, `OptimisticLockingConcurrencyTest`, `DocumentRepositoryTest`, `CommunicationRepositoryTest`, `OutboxEventRepositoryTest`, `PgVectorAnalysisIntegrationTest`.
   - **Apache Kafka**: `EventDrivenBackboneIntegrationTest`, `ConsumerIdempotencyIntegrationTest`, `DeliveryChannelIntegrationTest`, `DlqInspectionAndReplayIntegrationTest`, `RecoveryAfterCrashChaosTest`.
   - **S3 object storage**: `S3StorageServiceIntegrationTest` (runs `rustfs/rustfs`, tests bucket creation, uploads, downloads, key sanitising, missing objects).
-  - **Redis**: `RedisRateLimiterIntegrationTest` (runs `redis:7-alpine`, tests real Redis key increments, window TTL expiration, and rate enforcement).
+  - **Redis**: `RedisRateLimiterTest` and `RateLimitIntegrationTest` (real Redis container: window counters, TTL expiry, 429 + `Retry-After`).
+
+- **Web app** (`web/`, Vitest + Testing Library + MSW): session refresh single-flight, token retry, fetch-based SSE parsing and reconnect, sign-in/registration, upload validation and errors, edit-once/approve/retry on drafts, admin guard. Playwright (`web/e2e`) runs register → upload → live analysis → social post → edit → approve → sent → reload → sign out against Compose.
 
 ---
 
@@ -416,6 +439,8 @@ curl -s -X POST "http://localhost:8080/api/v1/admin/dlq/replay" \
 
 | Command | Action |
 |---|---|
+| `make web-dev` / `make web-test` / `make web-e2e` | Web app dev server (:5173), checks, end-to-end flow |
+| `make openapi-update` | Accept an API change: refresh `web/openapi.json` and the generated client types |
 | `make env` | Create `.env` with random local secrets (`scripts/init-env.sh`; never overwrites) |
 | `make up` | Start full Docker Compose stack |
 | `make up-build` | Rebuild application images and start full Docker Compose stack |

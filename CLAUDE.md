@@ -12,9 +12,11 @@
 - Infra only: `make up-infra`; full stack: `make up-build`
 - End-to-end check: `docker compose up -d --build --wait && scripts/smoke-test.sh`
 - Long unattended test runs on macOS: prefix with `caffeinate -i` (idle sleep stalls Testcontainers runs)
+- Web app (`web/`, Node 26 via `nvm use`): `npm ci`, `npm test`, `npm run lint`, `npm run typecheck`, `npm run build`; `npm run e2e` against the running Compose stack (web on :4173)
+- API change visible to the web app: `make openapi-update` (snapshot `web/openapi.json` + `src/api/schema.d.ts`); `OpenApiContractTest` fails until then
 
 ## Layout
-- `apps/api` (REST + SSE, the only Flyway owner), `apps/worker` (Kafka consumers); libraries in `libs/` (domain, observability, persistence = repositories + migrations, messaging = events/outbox/idempotency, ai, storage). Rules are enforced by `apps/*/src/test/**/ArchitectureTest.java`.
+- `web/` (React SPA, nginx image proxies `/api`), `apps/api` (REST + SSE, the only Flyway owner), `apps/worker` (Kafka consumers); libraries in `libs/` (domain, observability, persistence = repositories + migrations, messaging = events/outbox/idempotency, ai, storage). Rules are enforced by `apps/*/src/test/**/ArchitectureTest.java`.
 - Run one module's tests: `./gradlew :apps:worker:test`, `./gradlew :libs:messaging:test`.
 
 ## Conventions

@@ -1,5 +1,6 @@
 package com.docpilot.api.dto;
 
+import org.jspecify.annotations.Nullable;
 import com.docpilot.domain.Document;
 import com.docpilot.domain.DocumentStatus;
 
@@ -11,10 +12,10 @@ public record DocumentResponse(
         String filename,
         String contentType,
         Long fileSize,
-        String checksumSha256,
+        @Nullable String checksumSha256,
         DocumentStatus status,
-        String failureReason,
-        String correlationId,
+        @Nullable String failureReason,
+        @Nullable String correlationId,
         Instant createdAt,
         Instant updatedAt
 ) {

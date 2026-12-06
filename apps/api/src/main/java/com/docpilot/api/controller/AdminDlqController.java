@@ -1,5 +1,6 @@
 package com.docpilot.api.controller;
 
+import com.docpilot.api.dto.DlqReplayResponse;
 import com.docpilot.api.dto.ReplayDlqRequest;
 import com.docpilot.messaging.dlq.DlqMessageDto;
 import com.docpilot.messaging.dlq.DlqManagementService;
@@ -24,7 +25,6 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
-import java.util.Map;
 
 @Slf4j
 @RestController
@@ -75,8 +75,7 @@ public class AdminDlqController {
     @ApiResponses(value = {
             @ApiResponse(
                     responseCode = "200",
-                    description = "Messages replayed successfully",
-                    content = @Content(mediaType = "application/json", schema = @Schema(example = "{\"status\": \"SUCCESS\", \"dlqTopic\": \"document.uploaded.dlq\", \"targetTopic\": \"document.uploaded\", \"replayedCount\": 5}"))
+                    description = "Messages replayed successfully"
             ),
             @ApiResponse(
                     responseCode = "400",
@@ -88,7 +87,7 @@ public class AdminDlqController {
             )
     })
     @PostMapping("/replay")
-    public ResponseEntity<Map<String, Object>> replayMessages(
+    public ResponseEntity<DlqReplayResponse> replayMessages(
             @Valid @RequestBody ReplayDlqRequest request) {
         log.info("Admin request to replay DLQ messages: topic=[{}], targetTopic=[{}], max=[{}]",
                 request.getTopic(), request.getTargetTopic(), request.getMaxRecords());
@@ -99,11 +98,7 @@ public class AdminDlqController {
                 request.getMaxRecords()
         );
 
-        return ResponseEntity.ok(Map.of(
-                "status", "SUCCESS",
-                "dlqTopic", request.getTopic(),
-                "targetTopic", request.getTargetTopic() != null ? request.getTargetTopic() : "auto-resolved",
-                "replayedCount", replayedCount
-        ));
+        return ResponseEntity.ok(new DlqReplayResponse("SUCCESS", request.getTopic(),
+                request.getTargetTopic() != null ? request.getTargetTopic() : "auto-resolved", replayedCount));
     }
 }

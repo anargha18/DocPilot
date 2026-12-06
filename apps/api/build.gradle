@@ -36,3 +36,11 @@ dependencies {
 tasks.named('bootJar') {
     archiveFileName = 'docpilot-api.jar'
 }
+
+// OpenAPI contract with the web client (ADR-0010): OpenApiContractTest compares the API's document with this snapshot
+tasks.named('test') {
+    def snapshot = rootProject.file('web/openapi.json')
+    systemProperty 'docpilot.openapi.snapshot', snapshot.absolutePath
+    systemProperty 'docpilot.openapi.update', providers.systemProperty('docpilot.openapi.update').getOrElse('false')
+    inputs.files(snapshot).withPropertyName('openApiSnapshot')
+}

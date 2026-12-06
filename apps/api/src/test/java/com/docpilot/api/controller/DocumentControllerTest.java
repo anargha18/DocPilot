@@ -14,6 +14,7 @@ import com.docpilot.storage.testsupport.S3TestContainer;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import tools.jackson.databind.ObjectMapper;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Import;
@@ -52,6 +53,9 @@ class DocumentControllerTest {
 
     @Autowired
     private OutboxEventRepository outboxEventRepository;
+
+    @Autowired
+    private ObjectMapper objectMapper;
 
     @Test
     @DisplayName("Uploading a document persists the Document, an audit event with the actor, and an unpublished outbox event")
@@ -113,6 +117,20 @@ class DocumentControllerTest {
         mockMvc.perform(get("/api/v1/documents/{id}", unknown)).andExpect(status().isNotFound());
         mockMvc.perform(get("/api/v1/documents/{id}/activities", unknown)).andExpect(status().isNotFound());
         mockMvc.perform(get("/api/v1/documents/{id}/communications", unknown)).andExpect(status().isNotFound());
+        mockMvc.perform(get("/api/v1/documents/{id}/analysis", unknown)).andExpect(status().isNotFound());
+    }
+
+    @Test
+    @DisplayName("The analysis of a document that is not analysed yet is 404")
+    void analysisOfUnanalysedDocumentIs404() throws Exception {
+        MockMultipartFile file = new MockMultipartFile("file", "fresh.txt", "text/plain", "Fresh text".getBytes());
+        String id = objectMapper.readTree(mockMvc.perform(multipart("/api/v1/documents").file(file))
+                .andExpect(status().isCreated())
+                .andReturn().getResponse().getContentAsString()).get("id").asString();
+
+        mockMvc.perform(get("/api/v1/documents/{id}/analysis", id))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.message").value("Analysis of document not found: " + id));
     }
 
     @Test

@@ -55,6 +55,12 @@ server:
     include-stacktrace: never
     include-exception: false
 
+springdoc:
+  # Responses without an explicit `produces` are JSON (the web client's types are generated from this document)
+  default-produces-media-type: application/json
+  # Stable key order, so the committed snapshot (web/openapi.json) diffs cleanly
+  writer-with-order-by-keys: true
+
 management:
   server:
     # Actuator runs on its own port, not exposed publicly (Prometheus scrapes it, probes use it). Requests on this

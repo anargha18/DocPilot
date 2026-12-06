@@ -1,5 +1,6 @@
 package com.docpilot.api.dto;
 
+import org.jspecify.annotations.Nullable;
 import com.docpilot.domain.Communication;
 import com.docpilot.domain.CommunicationStatus;
 import com.docpilot.domain.CommunicationType;
@@ -12,19 +13,19 @@ public record CommunicationResponse(
         UUID documentId,
         CommunicationType type,
         /* Email subject; null for social posts */
-        String subject,
-        String body,
+        @Nullable String subject,
+        @Nullable String body,
         CommunicationStatus status,
         int editCount,
         int deliveryAttempts,
-        String destination,
-        String externalId,
-        String failureReason,
-        Instant approvedAt,
+        @Nullable String destination,
+        @Nullable String externalId,
+        @Nullable String failureReason,
+        @Nullable Instant approvedAt,
         /* Id of the user who approved the draft */
-        UUID approvedBy,
-        Instant sentAt,
-        String correlationId,
+        @Nullable UUID approvedBy,
+        @Nullable Instant sentAt,
+        @Nullable String correlationId,
         Instant createdAt,
         Instant updatedAt
 ) {

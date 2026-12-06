@@ -1,5 +1,6 @@
 package com.docpilot.api.dto;
 
+import org.jspecify.annotations.Nullable;
 import com.docpilot.domain.CommunicationRevision;
 import com.docpilot.domain.RevisionSource;
 
@@ -8,7 +9,7 @@ import java.time.Instant;
 public record CommunicationRevisionResponse(
         int revisionNumber,
         RevisionSource source,
-        String subject,
+        @Nullable String subject,
         String body,
         Instant createdAt
 ) {

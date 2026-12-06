@@ -8,3 +8,6 @@ build
 *.log
 logs
 bin
+
+# Web app: built by web/Dockerfile, not needed by the JVM images
+web

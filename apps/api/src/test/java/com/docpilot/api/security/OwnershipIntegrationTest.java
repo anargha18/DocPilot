@@ -6,10 +6,12 @@ import com.docpilot.domain.Communication;
 import com.docpilot.domain.CommunicationStatus;
 import com.docpilot.domain.CommunicationType;
 import com.docpilot.domain.Document;
+import com.docpilot.domain.DocumentAnalysis;
 import com.docpilot.domain.User;
 import com.docpilot.domain.UserRole;
 import com.docpilot.domain.testsupport.DomainFixtures;
 import com.docpilot.persistence.CommunicationRepository;
+import com.docpilot.persistence.DocumentAnalysisRepository;
 import com.docpilot.persistence.DocumentRepository;
 import com.docpilot.persistence.UserRepository;
 import com.docpilot.persistence.testsupport.PostgresTestDatabase;
@@ -59,6 +61,9 @@ class OwnershipIntegrationTest {
     private CommunicationRepository communicationRepository;
 
     @Autowired
+    private DocumentAnalysisRepository analysisRepository;
+
+    @Autowired
     private UserRepository userRepository;
 
     @Autowired
@@ -76,6 +81,9 @@ class OwnershipIntegrationTest {
         admin = TestUsers.create(userRepository, "ops-admin@docpilot.test", UserRole.ADMIN);
         new TransactionTemplate(transactionManager).executeWithoutResult(status -> {
             document = documentRepository.save(DomainFixtures.readyDocument(me(), "owner-only.txt"));
+            DocumentAnalysis analysis = DocumentAnalysis.of(document);
+            analysis.update("Quarterly results", "context", "Finance", "[\"Revenue up 12%\",\"New office\"]", null);
+            analysisRepository.save(analysis);
             draft = communicationRepository.save(DomainFixtures.emailDraft(document));
             Communication c = Communication.request(document, CommunicationType.SOCIAL, null, null, null);
             c.startGeneration();
@@ -89,6 +97,11 @@ class OwnershipIntegrationTest {
     void ownerHasAccess() throws Exception {
         mockMvc.perform(get("/api/v1/documents/" + document.getId())).andExpect(status().isOk());
         mockMvc.perform(get("/api/v1/communications/" + draft.getId())).andExpect(status().isOk());
+        mockMvc.perform(get("/api/v1/documents/" + document.getId() + "/analysis"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.summary").value("Quarterly results"))
+                .andExpect(jsonPath("$.category").value("Finance"))
+                .andExpect(jsonPath("$.keyFacts[1]").value("New office"));
         mockMvc.perform(get("/api/v1/documents?size=100"))
                 .andExpect(jsonPath("$.items[*].id").value(hasItem(document.getId().toString())));
     }
@@ -119,6 +132,7 @@ class OwnershipIntegrationTest {
         List<MockHttpServletRequestBuilder> requests = List.of(
                 get(doc),
                 get(doc + "/activities"),
+                get(doc + "/analysis"),
                 get(doc + "/communications"),
                 get(doc + "/events").accept(MediaType.TEXT_EVENT_STREAM),
                 post(doc + "/communications").contentType(MediaType.APPLICATION_JSON).content("{\"type\":\"EMAIL\"}"),
