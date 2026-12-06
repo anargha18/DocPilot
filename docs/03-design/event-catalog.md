@@ -1,8 +1,8 @@
 # Event Catalog
 
-_Describes the code as of Phase 4 (2026-12-05): the target flow of [ADR-0001](../adr/0001-modular-monolith-plus-worker.md), see [ADR-0008](../adr/0008-async-generation-sse-modules-observation.md). Delivery guarantees are explained in [06-reliability](../06-reliability/README.md)._
+_Describes the code as of Phase 8 (2026-12-06): the target flow of [ADR-0001](../adr/0001-modular-monolith-plus-worker.md), see [ADR-0008](../adr/0008-async-generation-sse-modules-observation.md). Delivery guarantees are explained in [06-reliability](../06-reliability/README.md), scaling in [ADR-0012](../adr/0012-delivery-ci-kustomize-gateway-keda.md)._
 
-All events are JSON written with `OutboxWriter` inside the business transaction and published by `OutboxRelay` (runs in the API and the worker; rows are claimed with `SKIP LOCKED`). The topic equals `outbox_events.event_type`; the record key is the aggregate id (document or communication), so events of one aggregate stay ordered on one partition. Every main topic has a `<topic>.dlq` twin created at startup. Contracts live in `libs/messaging` (`com.docpilot.messaging.event`).
+All events are JSON written with `OutboxWriter` inside the business transaction and published by `OutboxRelay` (runs in the API and the worker; rows are claimed with `SKIP LOCKED`). The topic equals `outbox_events.event_type`; the record key is the aggregate id (document or communication), so events of one aggregate stay ordered on one partition. Every main topic has a `<topic>.dlq` twin. The applications create all topics at startup (`KafkaTopicConfig`) with `DOCPILOT_KAFKA_TOPIC_PARTITIONS` partitions (default 3) and `DOCPILOT_KAFKA_TOPIC_REPLICATION_FACTOR` replicas (default 1). Contracts live in `libs/messaging` (`com.docpilot.messaging.event`).
 
 ## Topics
 
@@ -18,7 +18,7 @@ All events are JSON written with `OutboxWriter` inside the business transaction 
 | `communication.delivered` | worker `DeliveryStateService.markSent` | communication id | API SSE listener |
 | `communication.failed` | worker `DeliveryStateService.markFailed` (one per failed attempt) | communication id | API SSE listener |
 
-Both delivery groups receive every `communication.approved`; each ignores the other channel's type, so a failing provider never blocks the other channel. The API SSE listener uses a random group id per instance (`docpilot-api-sse-<uuid>`, latest offset), so every API instance sees every status event; it forwards only ids, type, status and reason (no generated text).
+Both delivery groups receive every `communication.approved`; each ignores the other channel's type, so a failing provider never blocks the other channel. The partition count is the most consumers a group can use: in Kubernetes KEDA scales each worker role on its group's lag, up to that many pods. The API SSE listener uses a random group id per instance (`docpilot-api-sse-<uuid>`, latest offset), so every API instance sees every status event; it forwards only ids, type, status and reason (no generated text).
 
 Renamed in Phase 4: `content.generated` → `communication.generated`, `content.approved` → `communication.approved`, `communication.sent` → `communication.delivered`. Migration V9 moves unpublished outbox rows to the new names. Drain or replay the old DLQ topics (`content.approved.dlq`, …) before upgrading: a replay targets the original topic name, which nothing consumes any more.
 
@@ -53,5 +53,6 @@ Every payload implements `DomainEvent` (`eventId`, `documentId`, `correlationId`
 Consumers read the current state from the database (claims, status checks); payload text is informational.
 
 ## Retry and DLQ behaviour
-- Consumer errors are retried by Spring Kafka `DefaultErrorHandler` with exponential backoff (`docpilot.kafka.retry.*`, default 3 attempts), then published to `<topic>.dlq` by `DeadLetterPublishingRecoverer`. There is no in-process retry anywhere (F-09).
+- Consumer errors are retried by Spring Kafka `DefaultErrorHandler` with exponential backoff (`docpilot.kafka.retry.*`, default 3 attempts), then published to `<topic>.dlq` by `DeadLetterPublishingRecoverer`. There is no in-process retry anywhere (F-09); the OpenAI client's own retries are off too.
+- Failures that a retry cannot fix skip the retries and go to the DLQ at once: `DocumentTooLargeException` (document above the analysis size limit; worker `KafkaRetryClassification`).
 - Admin replay (`POST /api/v1/admin/dlq/replay`) re-publishes DLQ records to the original topic and deletes their `processed_events` rows so consumers process them again.

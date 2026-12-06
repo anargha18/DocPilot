@@ -1,6 +1,6 @@
 # Reliability Design
 
-_Describes the code as of Phase 2 (2026-11-29). Finding IDs refer to the [architecture review](../review/2026-11-22-architecture-review.md)._
+_Describes the code as of Phase 8 (2026-12-06). Finding IDs refer to the [architecture review](../review/2026-11-22-architecture-review.md)._
 
 DocPilot gives **at-least-once delivery of events** and **effectively-once business effects** by combining four mechanisms: the transactional outbox, idempotent consumers, a delivery state machine for external side effects, and a single retry layer with dead-letter queues.
 
@@ -12,12 +12,12 @@ sequenceDiagram
     participant DB as PostgreSQL
     participant R as OutboxRelay (every process)
     participant K as Kafka
-    S->>DB: BEGIN; business rows + outbox_events row (OutboxWriter, MANDATORY tx); COMMIT
+    S->>DB: one transaction: business rows + outbox_events row (OutboxWriter, MANDATORY tx)
     loop every 1 s
-        R->>DB: BEGIN; SELECT ... WHERE published = false ORDER BY created_at LIMIT 50 FOR NO KEY UPDATE SKIP LOCKED
+        R->>DB: begin, SELECT ... WHERE published_at IS NULL ORDER BY created_at LIMIT 50 FOR NO KEY UPDATE SKIP LOCKED
         R->>K: send all rows asynchronously (key = aggregate id)
         K-->>R: acks (wait once, 10 s budget)
-        R->>DB: published = true, published_at (or attempts++, last_error); COMMIT
+        R->>DB: set published_at (or attempts++, last_error), commit
     end
 ```
 
@@ -93,6 +93,9 @@ Since Phase 4 the LLM generation runs in the worker as well (F-05), so `RetryHel
 | Object storage down during upload | HTTP 503, no rows or events written (F-04). |
 | Object storage down during analysis | Consumer retries, then DLQ; document `FAILED` with an audit entry. |
 | Kafka down | Outbox rows accumulate (`attempts`, `last_error` recorded) and are published when Kafka returns. |
-| LLM down during generation | HTTP 502; document unchanged, `FAILED` audit entry; the user can retry (F-10). |
 | Email provider down | Circuit breaker opens after repeated failures; the social channel is unaffected (fault isolation). |
 | Relay process crashes mid-batch | Its transaction rolls back and the row locks are released; another relay picks the rows up. |
+| Worker pod stopped mid-record (KEDA scale-in, rolling update, node drain) | The offset is not committed; after the rebalance another pod gets the record. Analysis and generation redo their work; the idempotency claim and the status guards keep the effect single. A delivery cut off between send and `markSent` stays `SENDING` (see above). |
+| Redis down | Rate limiting fails open (requests allowed, `docpilot_ratelimit_errors_total` counts it, Redis retried after 10 s); nothing else depends on Redis. |
+| API down | Uploads and reviews stop, the pipeline does not: workers keep consuming, and their own outbox relays publish their events. Status events reach browsers once an API instance is back (the web app reconnects). |
+| Database down | Requests fail with 5xx; consumers fail and Kafka retries, then dead-letters (replay afterwards); outbox rows are written only with their business change, so no event is lost or invented. |

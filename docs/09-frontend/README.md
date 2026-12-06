@@ -1,6 +1,6 @@
 # Frontend
 
-_As of Phase 6 (2026-12-06). Decisions: [ADR-0002](../adr/0002-frontend-react-vite.md), [ADR-0010](../adr/0010-web-app-stack-session-contract.md). Code: `web/`._
+_As of Phase 8 (2026-12-06; Phase 7 added sources, provenance and the AI usage page). Decisions: [ADR-0002](../adr/0002-frontend-react-vite.md), [ADR-0010](../adr/0010-web-app-stack-session-contract.md). Code: `web/`._
 
 React 19 + TypeScript single-page app built with Vite. The API stays the single source of business rules; the app shows state and sends user decisions.
 
@@ -10,8 +10,9 @@ React 19 + TypeScript single-page app built with Vite. The API stays the single 
 |---|---|---|
 | `/login`, `/register` | Sign in, create account | Signed-in users are sent on to `/documents` (or the page they came from) |
 | `/documents` | Document list + upload | Drag and drop or browse; PDF/DOCX/TXT ≤ 10 MB checked before upload; the server's 413/415/503 explained; list polls while something is being analysed |
-| `/documents/:id` | Document | Status with live indicator (SSE); analysis (summary, category, key facts); new draft (email or social post, tone, platform); drafts with edit-once, two-step approve, reject, retry after a generation failure, generated vs edited version; activity timeline |
+| `/documents/:id` | Document | Status with live indicator (SSE); analysis (summary, category, key facts) with provenance (model, prompt version, strategy, tokens, cost); new draft (email or social post, tone, platform); drafts with edit-once, two-step approve, reject, retry after a generation failure, generated vs edited version, **Sources** (cited passages, verified or not found word for word), "Simulated delivery" label for the X simulator; activity timeline |
 | `/admin/dlq` | Dead letters (ADMIN) | Inspect each DLQ topic, replay with confirmation |
+| `/admin/ai-usage` | AI usage (ADMIN, loaded lazily) | Calls, tokens, cost and latency per operation and model; recent failed calls |
 | anything else | Not found | Also shown for other users' documents (the API answers 404) |
 
 ## Flow

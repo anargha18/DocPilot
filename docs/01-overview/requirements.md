@@ -11,6 +11,8 @@ Use these directly as resume/portfolio bullets, or adapt to your format:
 
 ---
 
+> This is the product specification. How each requirement is met today is in [Requirement status](#requirement-status) at the end; what works and what is simulated is in [status.md](../status.md).
+
 ## Project Description
 
 **DocPilot** is an AI-assisted, event-driven platform that transforms organizational documents into ready-to-use communications. A user uploads a document, and the system uses **Spring AI** to analyze its content, extract key information, identify its context, and present two output options: **Email** or **Social Media Post**.
@@ -93,12 +95,12 @@ Users can view their previous documents and every action performed on each one.
 
 **Reliability**
 - Prevent duplicate processing through idempotency (`processed_events` table tracking `event_id` + `consumer_name`).
-- Retry transient failures with exponential backoff consistently across all external calls (AI calls, SMTP, X API, MinIO via `RetryHelper`).
+- Retry transient failures with exponential backoff, with exactly one retry layer per call: the Kafka error handler for everything inside a consumer (AI calls, SMTP, X API, object storage), no in-process retries ([06-reliability](../06-reliability/README.md#4-retries-and-dead-letter-queues)).
 - Route repeatedly failed messages to Dead Letter Queues (`*.dlq`) after consumer retries exhaust (`DeadLetterPublishingRecoverer` + `DefaultErrorHandler`).
 - Dead Letter Queue inspection & replay mechanism:
   - **Admin REST API**:
-    - Inspect: `GET /api/admin/dlq/messages?topic={dlqTopic}&max={max}`
-    - Replay: `POST /api/admin/dlq/replay` with JSON body:
+    - Inspect: `GET /api/v1/admin/dlq/messages?topic={dlqTopic}&max={max}` (role `ADMIN`)
+    - Replay: `POST /api/v1/admin/dlq/replay` with JSON body:
       ```json
       {
         "topic": "document.uploaded.dlq",
@@ -161,18 +163,20 @@ Users can view their previous documents and every action performed on each one.
 | Database | PostgreSQL |
 | ORM | Spring Data JPA / Hibernate |
 | Messaging | Apache Kafka |
-| Caching | Redis |
-| Object Storage | MinIO / AWS S3 |
+| Rate limiting | Redis |
+| Object Storage | S3 API (AWS SDK v2): RustFS locally, AWS S3 in production |
 | Security | Spring Security + JWT |
-| Email | SMTP / SendGrid |
-| Social Media | X API |
+| Email | SMTP (Mailpit locally) |
+| Social Media | X API v2 (labelled simulator by default) |
 | Containerization | Docker |
-| Orchestration | Kubernetes |
+| Orchestration | Kubernetes (Kustomize, Gateway API, KEDA) |
+| Frontend | React 19 + TypeScript (Vite) |
+| CI | GitHub Actions, CodeQL, Dependabot |
 | Metrics | Micrometer + Prometheus |
 | Visualization | Grafana |
 | Tracing | OpenTelemetry + Jaeger |
 | API Documentation | Swagger / OpenAPI |
-| Testing | JUnit 5, Mockito, Testcontainers |
+| Testing | JUnit 5, Mockito, Testcontainers, ArchUnit, Vitest, Playwright, AI eval harness |
 | Build | Gradle |
 
 ---
@@ -185,11 +189,11 @@ Users can view their previous documents and every action performed on each one.
 
 **Reliability** — idempotency, Transactional Outbox Pattern, retry with exponential backoff, Dead Letter Queues, circuit breakers, timeouts, fault isolation, failure recovery
 
-**Data** — PostgreSQL, indexing, optimistic locking, ACID transactions, Redis caching, distributed rate limiting, pgvector and semantic search
+**Data** — PostgreSQL, indexing, optimistic locking, ACID transactions, Redis-backed distributed rate limiting, pgvector and semantic search
 
-**AI** — Spring AI, `ChatClient`, prompt templates, structured output, embeddings, RAG, vector similarity search, function/tool calling, document classification, information extraction, AI content generation
+**AI** — Spring AI, `ChatClient`, versioned prompt templates, structured output, embeddings, RAG, vector similarity search, map-reduce over large documents, citations, prompt-injection defence, evaluation, cost tracking, document classification, information extraction, AI content generation
 
-**Cloud Native** — Docker, Kubernetes, horizontal pod scaling, service discovery, health/readiness probes, configuration and secrets management
+**Cloud Native** — Docker, Kubernetes, Gateway API, horizontal pod scaling (HPA, KEDA on Kafka lag), service discovery, health/readiness probes, configuration and secrets management, CI/CD
 
 **Observability** — structured logging, Prometheus, Grafana, OpenTelemetry, distributed tracing, correlation IDs, Kafka consumer-lag monitoring
 
@@ -198,3 +202,24 @@ Users can view their previous documents and every action performed on each one.
 ## Architecture Summary
 
 DocPilot uses AI to understand and transform documents, while a distributed backend handles reliably processing, approving, tracking, and delivering the resulting communication. AI is a well-bounded capability within a system whose core identity is backend engineering and distributed systems design — which is exactly what the project is meant to showcase.
+
+React web app → nginx (same origin) → **docpilot-api** (REST + SSE, the only schema owner) → PostgreSQL + transactional outbox → Kafka → **docpilot-worker** roles (analysis, generation, delivery) → OpenAI / SMTP / X. Full picture: [02-architecture](../02-architecture/current-architecture.md); decisions: [ADRs](../adr/).
+
+## Requirement status
+
+| Requirement | How it is met | Where |
+|---|---|---|
+| Upload PDF/DOCX/TXT, object storage, metadata | Content-sniffed upload (≤ 10 MB) to S3, document row with checksum and status | [07-security](../07-security/README.md#uploads), [04-data](../04-data/current-schema.md) |
+| AI analysis (summary, facts, category) | Structured output; map-reduce above ~12k tokens; refused above 150k | [05-ai](../05-ai/README.md) |
+| RAG grounding | Chunks + embeddings in pgvector; whole document or per-fact retrieval; citations verified against the source | [05-ai](../05-ai/README.md) |
+| Email / social selection and generation | Asynchronous (202 + SSE), subject and body separate, posts fit 280 characters | [02-architecture](../02-architecture/current-architecture.md#2-request-generate-edit-approve-deliver) |
+| One edit, explicit approval | Domain state machine; every version kept in `communication_revisions` | [ADR-0007](../adr/0007-separate-lifecycles-rich-domain-model.md) |
+| Independent delivery pipelines | Separate consumer groups, circuit breakers and time limiters per channel. Email goes to SMTP (Mailpit locally). **X posting is a labelled simulator by default**; the real X API v2 client is tested against a mock server only. | [05-ai](../05-ai/README.md#delivery-providers), [status.md](../status.md) |
+| Activity history | Append-only `audit_events` with actors | [04-data](../04-data/current-schema.md) |
+| Asynchronous processing via Kafka | Outbox → Kafka → worker roles | [03-design](../03-design/event-catalog.md) |
+| Independent scaling of AI and delivery workers | One Deployment per role, KEDA on consumer lag (validated manifests, not yet run on a live cluster) | [10-operations](../10-operations/README.md#autoscaling) |
+| Idempotency, retries, DLQ, replay | `processed_events` claim in the business transaction, one retry layer, DLQ + admin replay | [06-reliability](../06-reliability/README.md) |
+| Transactional outbox, optimistic locking | `OutboxWriter` (mandatory transaction), `SKIP LOCKED` relay, `@Version` | [06-reliability](../06-reliability/README.md) |
+| Fault isolation and recovery | Per-channel circuit breakers; at-most-once guard for external sends | [06-reliability](../06-reliability/README.md#5-failure-modes) |
+| Observability | JSON logs with correlation and trace ids, Prometheus metrics incl. consumer lag and AI cost, one trace across the outbox and Kafka | [08-observability](../08-observability/README.md) |
+| Security (implied by "organization-ready") | Accounts, JWT + rotating refresh cookie, owner-only access, rate limits | [07-security](../07-security/README.md) |

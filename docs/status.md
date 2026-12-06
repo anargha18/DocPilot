@@ -1,7 +1,7 @@
 # What Works Today
 
 Honest, current status of each capability. Update this file whenever a phase changes behaviour.
-_Last updated: 2026-12-06 (after Phase 8)._
+_Last updated: 2026-12-06 (after Phase 9, the last redesign phase)._
 
 | Capability | Status | Notes |
 |---|---|---|
@@ -28,6 +28,7 @@ _Last updated: 2026-12-06 (after Phase 8)._
 | Docker Compose stack | ✅ Starts on a fresh machine | 12 services (incl. web :4173 and Mailpit :8025), all images pinned; see root README for ports. |
 | Kubernetes manifests | ⚠️ Validated, not yet run on a cluster here | Kustomize base + components + overlays (`dev` for kind, `production` template). Gateway API route → web → API; worker split into analysis/generation/delivery Deployments scaled by KEDA on consumer lag; HPAs for API/web; hardened pods (non-root, read-only root FS); immutable image tags. Both overlays render and pass strict schema validation (`make k8s-validate`, 58 objects). `make kind-up` has not been run in this environment (kind not installed), so the deployment, routing and scaling are untested on a live cluster. |
 | Web app | ✅ Works | http://localhost:4173 (Compose, nginx) or `npm run dev` (:5173). Register/sign in, upload, live analysis, drafts (edit once, approve, reject, retry) with sources, analysis provenance, simulated-delivery label, activity, admin dead letters and AI usage. In the k8s manifests behind the Gateway. |
-| CI | ⚠️ Configured, not yet run on GitHub | `.github/workflows/ci.yml` (backend build + all tests, web checks, manifest/workflow/script linting, Compose e2e with smoke test + Playwright, GHCR publish from main), CodeQL, Dependabot, manual live-evals workflow. Workflows pass actionlint, and every step was run locally, but GitHub has not run them yet (nothing pushed). |
+| CI | ⚠️ Fixed, green run on GitHub pending | `.github/workflows/ci.yml` (backend build + all tests, web checks, manifest/workflow/script linting, Compose e2e with smoke test + Playwright, GHCR publish from main), CodeQL, Dependabot, manual live-evals workflow. The first two runs on GitHub (2026-12-06) failed: `gradle/wrapper/gradle-wrapper.jar` had never been committed (`.gitignore` order), so `./gradlew` broke on every fresh clone. Fixed in Phase 9; on a clean copy of the repository the backend job (`./gradlew build`, 274 tests) and the real image builds pass locally. A green run on GitHub needs the next push. |
 | Container images | ✅ Smaller | jlink runtime (62 MB instead of 187 MB) and layered jars: API 359 MB (was 550), worker 608 MB (was 798); a code change ships an ~86 kB layer. Numeric non-root users; stdout logging only. |
 | License | ✅ | Apache-2.0 `LICENSE` file (matches the README badge). |
+| Documentation | ✅ In sync with the code | `docs/` (overview, architecture, events, schema, AI, reliability, security, observability, frontend, operations), 12 ADRs, interview guide; README audited (F-24). All relative links and anchors resolve; all 15 Mermaid diagrams render (checked with mermaid-cli). |

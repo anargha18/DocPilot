@@ -7,9 +7,9 @@
 
 | | |
 |---|---|
-| **Last completed phase** | Phase 8 — CI (GitHub Actions), Kustomize base/components/overlays, Gateway API, KEDA on consumer lag, forwarded headers, slimmer images (2026-12-06, `5157e66`; live kind run still pending, see Phase 8 log). Phase 7 is `c45a8dd`. |
-| **Next phase** | Phase 9 — Final documentation sync + interview guide. **Waiting for owner approval.** |
-| **Open owner decision** | Run `make kind-up` (needs kind installed) to verify the cluster deployment and KEDA scaling live? |
+| **Last completed phase** | Phase 9 — documentation sync, 08-observability, interview guide, README audit (F-24), CI fix (wrapper jar) (2026-12-06, **not committed yet**). Phase 8 is `5157e66`. |
+| **Next phase** | None planned: the redesign plan (Phases 0–9) is complete. Open follow-ups are listed in the notes below. |
+| **Open owner decision** | Commit Phase 9 and push (CI should then go green on GitHub)? Run `make kind-up` (needs kind) to verify the cluster deployment and KEDA scaling live? |
 | **Branch** | `redesign` (one commit per phase; `main` untouched) |
 | **Findings list** | [review/2026-11-22-architecture-review.md](review/2026-11-22-architecture-review.md) (IDs `F-xx`, referenced below) |
 
@@ -42,7 +42,7 @@
 | 6 | Frontend: React + Vite app in `web/` | ✅ Done 2026-12-06 (`292285a`) |
 | 7 | AI: structured outputs, prompt versioning, large-document handling, citations, evaluation harness; Mailpit in Compose; X client real or labelled simulator | ✅ Done 2026-12-06 (`c45a8dd`) |
 | 8 | CI (GitHub Actions), Helm/Kustomize overlays, KEDA autoscaling on Kafka lag | ✅ Done 2026-12-06 (`5157e66`; kind run pending) |
-| 9 | Final documentation sync + interview guide | ⏳ Next (needs approval) |
+| 9 | Final documentation sync + interview guide | ✅ Done 2026-12-06 (uncommitted) |
 
 ## Session log
 
@@ -383,8 +383,27 @@ Owner approved the phase ("start phase 8") and the commit (`5157e66`). Design: [
 - Image build caveat: during the session Docker containers on this machine could not reach `release-assets.githubusercontent.com` (where services.gradle.org redirects the Gradle distribution), while the host could. The final API/worker images were therefore built from host-built boot jars with the same Dockerfile minus the two Gradle steps (extraction, jdeps, jlink and runtime stages identical); the web image was built with the real Dockerfile. A full `docker compose build` of the JVM images with the final Dockerfile has not completed here; CI's e2e job does it.
 - **Not run:** `make kind-up` (kind is not installed, and downloading the binary was not allowed in this session), so the Gateway, the worker roles on Kubernetes, KEDA scaling, HPAs and the init container are validated against schemas only, not on a live cluster. GitHub has not run the workflows (nothing pushed). `make evals-live` and the real X API as before.
 
+### 2026-12-06 — Phase 9: documentation sync, interview guide, CI fix
+Owner approved the phase ("start phase 9"), and during it the CI fix below ("Fix it in Phase 9").
+
+**CI fix (found by reading the first GitHub runs).** Both runs on `redesign` failed in the backend job ("Build and test", no test reports) and the e2e job (image build at `./gradlew bootJar`). Root cause: `gradle/wrapper/gradle-wrapper.jar` was never committed. `.gitignore` re-included it before `*.jar`, and the later rule wins, so `./gradlew` broke on every fresh clone; local builds hid it. Fix: re-include after `*.jar` (with a comment) and add the jar. Its SHA-256 equals Gradle's published checksum for 9.9.3 (`621008af…`). CI's "Collect logs" step also failed when the stack never started (Compose needs `.env`); it now creates one. Nothing else in the code changed.
+
+**Documentation**
+- New: [08-observability/README.md](08-observability/README.md) (where to look, one trace across the outbox, logs and correlation ids, metric catalogue with the real Prometheus names taken from a running stack, PromQL for common questions, health, gaps: no alerts, no percentiles). New: [interview-guide.md](interview-guide.md) (pitch, what to draw, decisions with alternatives, deep-dive answers, stories, limits, numbers, demo script).
+- Synced with the code: `02-architecture` (Phase 8 header, Kubernetes deployment diagram, V1–V11, role variables, forwarded headers, init container), `03-design/event-catalog` (partitions, KEDA, not-retryable `DocumentTooLargeException`), `04-data` (no schema change in Phase 8), `06-reliability` (stale "LLM down → HTTP 502" row removed, outbox query uses `published_at IS NULL`, new failure modes: pod stopped mid-record, Redis, API, database down), `07-security` (platform and supply-chain section, new threat rows), `09-frontend` (sources, provenance, AI usage page), `01-overview/requirements` (wrong retry design, DLQ paths and stack entries corrected; requirement-status table), `docs/README.md` index.
+- README audited against the code (**F-24 closed**, all findings now closed): status banner names what is simulated or unverified; "enterprise-grade" and "semantic chunking" removed (chunking is token-based); ASCII diagram replaced by Mermaid with the web app, Mailpit and the X simulator; endpoint table adds `/documents/{id}/analysis` and `/admin/ai-usage`, `/ping` is authenticated, actuator is on the management port; 12 Compose services; clone URL; Redis is rate limiting, not a cache; walkthrough reads the analysis from `/analysis`; test list fixed (`AbstractPostgresRepositoryTest` no longer exists) and extended.
+- Diagram fixes: three Mermaid sequence diagrams (02-architecture upload flow, 06-reliability outbox, 07-security tokens) did not render on GitHub: `;` inside a message ends the statement in Mermaid. The lock clause in 06 was checked against the SQL Hibernate actually issues (`for no key update of oe1_0 skip locked`, captured from `OutboxRelaySkipLockedIntegrationTest` with `SPRING_JPA_SHOW_SQL=true`).
+
+#### Test results (Phase 9)
+- Clean copy of the repository (tracked files + wrapper jar, without the owner's untracked `gradle.properties`, no build cache), as CI sees it: `./gradlew build --continue` **BUILD SUCCESSFUL**, 55/55 tasks executed, **274 / 274 tests**, evals **115 / 115**.
+- Real Dockerfile from the clean copy: API and worker images built (359 MB / 608 MB). In Compose with those images: smoke test **48 passed, 0 failed**, Playwright **1 / 1**.
+- Docs: all relative links and anchors in 29 Markdown files resolve (script; it was checked to catch a planted broken link and anchor). All 15 Mermaid diagrams render with `minlag/mermaid-cli:11.12.0`.
+- `scripts/k8s-validate.sh` and actionlint unchanged and clean.
+- Not run: CI on GitHub after the fix (needs a push); `make kind-up`; `make evals-live`; real X API (as before).
+
 ## Notes for the next session
-- Phase 8 is committed (`5157e66`); `gradle.properties` stays untracked (owner's file).
+- Phase 9 is **not committed**; `gradle.properties` stays untracked (owner's file). After the push, check the CI run on GitHub (the first green run confirms the wrapper fix).
+- `OutboxRelay` / `OutboxEventRepository` Javadoc says `FOR UPDATE SKIP LOCKED`; Hibernate actually issues `FOR NO KEY UPDATE … SKIP LOCKED` (docs are right). Left alone: code comments were outside the Phase 9 scope.
 - To finish verifying Phase 8 on a cluster: install kind, stop Compose (`make down`), `make kind-up`, `make k8s-dev-forward`, smoke test through :8088 (docs/10-operations "Smoke test on kind"), then watch KEDA scale `docpilot-worker-analysis` while uploading several documents (`kubectl -n docpilot get scaledobjects,hpa,pods -w`). Untested assumptions to check there: KEDA resolves `bootstrapServersFromEnv` through `envFrom` (ConfigMap); Envoy Gateway honours the HTTPRoute `RegularExpression` match and `timeouts.request: 0s` for SSE; the Envoy proxy Service labels used by `make k8s-dev-forward`; everything fits ~4 GB.
 - Behind nginx in Compose every local client (smoke test, browser) reaches the API from the Docker gateway address, so they share the per-IP auth limit (20/min; `DOCPILOT_RATELIMIT_AUTH_LIMIT` raises it).
 - Image builds download the Gradle distribution (services.gradle.org redirects to `release-assets.githubusercontent.com`). The wrapper now waits 120 s with 3 retries; if Docker cannot reach that host at all (seen on 2026-12-06 while the host could), build the boot jars on the host or retry later.

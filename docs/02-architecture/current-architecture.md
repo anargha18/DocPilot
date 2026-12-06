@@ -1,8 +1,8 @@
 # Current Architecture
 
-_Describes the code as of Phase 6 (2026-12-06). Decisions: [ADR-0001](../adr/0001-modular-monolith-plus-worker.md) (two deployables), [ADR-0007](../adr/0007-separate-lifecycles-rich-domain-model.md) (domain and schema), [ADR-0008](../adr/0008-async-generation-sse-modules-observation.md) (async generation, SSE, modules, observation), [ADR-0009](../adr/0009-security-tokens-ownership-limits.md) (security), [ADR-0010](../adr/0010-web-app-stack-session-contract.md) (web app). Known defects reference the [architecture review](../review/2026-11-22-architecture-review.md)._
+_Describes the code as of Phase 8 (2026-12-06). Decisions: [ADR-0001](../adr/0001-modular-monolith-plus-worker.md) (two deployables), [ADR-0007](../adr/0007-separate-lifecycles-rich-domain-model.md) (domain and schema), [ADR-0008](../adr/0008-async-generation-sse-modules-observation.md) (async generation, SSE, modules, observation), [ADR-0009](../adr/0009-security-tokens-ownership-limits.md) (security), [ADR-0010](../adr/0010-web-app-stack-session-contract.md) (web app), [ADR-0011](../adr/0011-ai-pipeline-structured-grounded-measured.md) (AI pipeline), [ADR-0012](../adr/0012-delivery-ci-kustomize-gateway-keda.md) (CI, Kubernetes, autoscaling). Findings referenced as `F-xx` are in the [architecture review](../review/2026-11-22-architecture-review.md)._
 
-## Containers
+## Containers (Docker Compose)
 
 ```mermaid
 flowchart LR
@@ -25,6 +25,28 @@ flowchart LR
     grafana[Grafana :3000] --> prom
 ```
 
+## Deployment (Kubernetes)
+
+```mermaid
+flowchart LR
+    user[Browser] -->|HTTPS| gw[Gateway: Envoy or any Gateway API implementation]
+    gw -->|HTTPRoute: all paths| web[docpilot-web: nginx, HPA]
+    web -->|/api, X-Forwarded-*| api[docpilot-api: HPA on CPU]
+    api --> pg[(PostgreSQL + pgvector)]
+    api --> redis[(Redis)]
+    api & wa & wg & wd -->|outbox relay| kafka{{Kafka}}
+    kafka -->|document.uploaded| wa[worker-analysis]
+    kafka -->|communication.requested| wg[worker-generation]
+    kafka -->|communication.approved| wd[worker-delivery]
+    keda[KEDA] -.->|consumer-group lag| kafka
+    keda -.->|scales 1..partitions| wa & wg & wd
+    wa & wg --> llm[OpenAI]
+    wd --> smtp[SMTP] & x[X API]
+    api & wa & wg & wd --> s3[(S3)]
+```
+
+Overlays (`k8s/`, ADR-0012): `dev` runs the backing services inside a kind cluster; `production` points at managed services, takes secrets from an external store and terminates TLS at the Gateway. The workers wait for the API's readiness before starting (the API owns the schema). Details: [10-operations](../10-operations/README.md).
+
 ## Gradle modules
 
 ```mermaid
@@ -43,7 +65,7 @@ flowchart BT
 |---|---|---|
 | `libs/domain` | `com.docpilot.domain` | Entities and state machines (`Document`, `Communication`, `CommunicationRevision`, `DocumentAnalysis`, `AuditEvent`), `EmailContent`, domain exceptions. JPA annotations only. Test fixture `DomainFixtures`. |
 | `libs/observability` | `com.docpilot.observability` | `CorrelationContext`, `DocPilotMetrics` (retries, DLQ, lag), `PipelineObservations` (stage / external-call observations), `TraceContext` (trace across the outbox), observation filter. Brings actuator, OpenTelemetry, Prometheus, JSON logging. |
-| `libs/persistence` | `com.docpilot.persistence` | Repositories, `AuditTrail`, **Flyway migrations** (V1–V10), `UserRepository`, `RefreshTokenRepository`. Test fixtures `PostgresTestDatabase`, `PostgresIntegrationTest`, `NoOpTransactionManager`. |
+| `libs/persistence` | `com.docpilot.persistence` | Repositories, `AuditTrail`, **Flyway migrations** (V1–V11), `UserRepository`, `RefreshTokenRepository`. Test fixtures `PostgresTestDatabase`, `PostgresIntegrationTest`, `NoOpTransactionManager`. |
 | `libs/messaging` | `com.docpilot.messaging` | Event contracts + `KafkaTopics` + `InboundEvent`, `OutboxWriter` / `OutboxRelay` / `OutboxEvent`, `IdempotentConsumerService` / `ProcessedEvent`, Kafka config (topics, error handler, DLQ), DLQ inspect/replay, Kafka lag monitor. |
 | `libs/ai` | `com.docpilot.ai` | Spring AI configuration, `AiGateway` + `AiInvocationRecorder` port, `PromptCatalog` (versioned prompt files), `DocumentAnalyzer`, `GroundingRetriever`, `CommunicationWriter`, `UntrustedText` / `SocialText`, mock chat/embedding models, `DocumentEmbeddingService` (pgvector `document_chunks`); eval harness in `src/evals`. A leaf library (no domain/persistence); only the worker depends on it. |
 | `libs/storage` | `com.docpilot.storage` | `S3StorageService` (AWS SDK v2), properties, health indicator. Test fixture `S3TestContainer`. |
@@ -53,7 +75,7 @@ flowchart BT
 
 Gradle prevents compile-time dependencies against modules that are not declared. ArchUnit tests (`apps/*/…/ArchitectureTest`) add the rules Gradle cannot see: the domain is framework-free, entities have no public setters, libraries never depend on apps, only `libs/messaging` touches `KafkaTemplate` (events go through the outbox), controllers and consumers never use repositories, and the API has no AI code.
 
-The worker can run all consumers in one process or be split into separately scaled deployments with `DOCPILOT_ANALYSIS_CONSUMER_ENABLED`, `DOCPILOT_GENERATION_CONSUMER_ENABLED`, `docpilot.email-consumer.enabled`, `docpilot.social-consumer.enabled`.
+The worker runs all consumers in one process (Compose) or one role per Deployment (Kubernetes) with `DOCPILOT_ANALYSIS_CONSUMER_ENABLED`, `DOCPILOT_GENERATION_CONSUMER_ENABLED`, `DOCPILOT_EMAIL_CONSUMER_ENABLED`, `DOCPILOT_SOCIAL_CONSUMER_ENABLED`.
 
 ## Main flows
 
@@ -68,7 +90,7 @@ sequenceDiagram
     participant W as docpilot-worker
     participant L as LLM / embeddings
     U->>A: POST /api/v1/documents (multipart)
-    A->>S: PutObject (outside any DB transaction; 503 if storage is down)
+    A->>S: PutObject (outside any DB transaction, 503 if storage is down)
     A->>D: TX: document(UPLOADED, checksum), audit_event, outbox(document.uploaded + traceparent)
     A-->>U: 201 DocumentResponse
     loop every 1 s (API and worker)
@@ -123,8 +145,9 @@ A generation failure records `GENERATION_FAILED` and `communication.generation-f
 All endpoints are under `/api/v1` (Phase 4 removed the `/api` duplicates and aliases). Everything except register/login/refresh/logout needs `Authorization: Bearer <access token>`. List endpoints are paginated (`?page=0&size=20`, max 100). Unknown ids and other users' resources return 404, invalid transitions 409. `GET /api/v1/documents/{id}/events` is a Server-Sent Events stream: a `snapshot` event, then one event per status change named after its topic, heartbeats every 15 s. Swagger UI: `/swagger-ui.html`.
 
 ## Cross-cutting
-- **Security:** see [07-security](../07-security/README.md). Accounts in `users`; 15-min HS256 access tokens validated by Spring Security's resource server; opaque rotating refresh tokens in an HttpOnly cookie; every query scoped to the owner (404 otherwise); roles `USER`, `ADMIN` (`/api/v1/admin/**`); Redis rate limits (fail open); content-sniffed uploads; actuator on management port 8090.
+- **Security:** see [07-security](../07-security/README.md). Accounts in `users`; 15-min HS256 access tokens validated by Spring Security's resource server; opaque rotating refresh tokens in an HttpOnly cookie; every query scoped to the owner (404 otherwise); roles `USER`, `ADMIN` (`/api/v1/admin/**`); Redis rate limits (fail open), keyed on the forwarded client IP behind trusted proxies; content-sniffed uploads; actuator on management port 8090.
 - **Reliability:** see [06-reliability](../06-reliability/README.md): transactional outbox with SKIP LOCKED relay, in-transaction idempotency claims, delivery state machine, single retry layer (Kafka) + DLQ.
-- **Observability:** Micrometer Observation everywhere: HTTP, Kafka producer/consumer, Spring AI (`gen_ai` / vector store), and DocPilot stages (`docpilot.stage.duration`) and provider calls (`docpilot.external.call.duration`). One trace follows a request through the outbox, Kafka and the worker; the relay re-opens the trace stored with the outbox row. Logstash JSON logs with `correlationId` / `traceId`; Prometheus + Grafana; Jaeger via OTLP (`OTEL_EXPORTER_OTLP_ENDPOINT` is the collector base URL).
-- **Schema ownership:** only the API runs Flyway; the worker validates the schema with Hibernate and starts after the API (Compose `depends_on: service_healthy`).
+- **Observability:** Micrometer Observation everywhere: HTTP, Kafka producer/consumer, Spring AI (`gen_ai` / vector store), and DocPilot stages (`docpilot.stage.duration`) and provider calls (`docpilot.external.call.duration`). One trace follows a request through the outbox, Kafka and the worker; the relay re-opens the trace stored with the outbox row. Logstash JSON logs with `correlationId` / `traceId`; Prometheus + Grafana; Jaeger via OTLP (`OTEL_EXPORTER_OTLP_ENDPOINT` is the collector base URL). Details: [08-observability](../08-observability/README.md).
+- **Schema ownership:** only the API runs Flyway; the worker validates the schema with Hibernate and starts after the API (Compose `depends_on: service_healthy`, Kubernetes init container).
 - **AI:** `libs/ai` in the worker: `AiGateway` (structured output, per-call `ai_invocations`), versioned prompts, `DocumentAnalyzer` (single pass / map-reduce), `GroundingRetriever` + `CommunicationWriter` (citations). `MockChatModel` / `MockEmbeddingModel` replace OpenAI when `docpilot.ai.mock=true` (the default). Details: [05-ai](../05-ai/README.md).
+- **Delivery:** CI on GitHub Actions builds and tests everything, runs the Compose end-to-end flow and publishes immutable images; see [10-operations](../10-operations/README.md#ci-github-actions).

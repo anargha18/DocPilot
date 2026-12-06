@@ -1,6 +1,6 @@
 # Security
 
-_As of Phase 5 (2026-12-06). Decision record: [ADR-0009](../adr/0009-security-tokens-ownership-limits.md). Finding: F-11 in the [architecture review](../review/2026-11-22-architecture-review.md). Code: `apps/api/src/main/java/com/docpilot/api/{security,ratelimit,upload}`._
+_As of Phase 8 (2026-12-06). Decision records: [ADR-0009](../adr/0009-security-tokens-ownership-limits.md) (application), [ADR-0012](../adr/0012-delivery-ci-kustomize-gateway-keda.md) (platform, CI). Finding: F-11 in the [architecture review](../review/2026-11-22-architecture-review.md). Code: `apps/api/src/main/java/com/docpilot/api/{security,ratelimit,upload}`._
 
 ## Authentication
 
@@ -13,9 +13,9 @@ sequenceDiagram
     A->>DB: users (BCrypt check), refresh_tokens INSERT (hash only)
     A-->>C: 200 {accessToken, expiresIn: 900, user} + Set-Cookie docpilot_refresh (HttpOnly, SameSite=Strict, Path=/api/v1/auth)
     C->>A: GET /api/v1/documents (Authorization: Bearer accessToken)
-    Note over A: signature, exp, iss, aud checked; no DB lookup
+    Note over A: signature, exp, iss, aud checked, no DB lookup
     C->>A: POST /api/v1/auth/refresh (cookie)
-    A->>DB: lock token row; mark ROTATED; insert successor (same family)
+    A->>DB: lock token row, mark ROTATED, insert successor (same family)
     A-->>C: 200 {new accessToken} + new cookie
     C->>A: POST /api/v1/auth/refresh (an OLD cookie)
     A->>DB: token already rotated -> revoke whole family (REUSE_DETECTED)
@@ -89,6 +89,12 @@ Variables: `POSTGRES_PASSWORD`, `DOCPILOT_STORAGE_ACCESS_KEY`, `DOCPILOT_STORAGE
 
 Secrets committed before Phase 5 (`docpilot_secret`, the old JWT secret, `password`) remain in git history; treat them as public and rotate them anywhere they were used.
 
+## Platform and supply chain (Phase 8)
+- **TLS** ends at the Gateway (production overlay: cert-manager certificate, HTTP only redirects). Behind it, the API trusts `X-Forwarded-*` only from private-range peers (`SERVER_TOMCAT_REMOTEIP_INTERNAL_PROXIES` narrows them).
+- **Pods:** numeric non-root users (10001 for the JVM images, 101 for nginx), read-only root filesystem, all capabilities dropped, no privilege escalation, `RuntimeDefault` seccomp, no service-account token mounted. Only Prometheus (dev overlay) has RBAC: read pods in its namespace.
+- **Images:** jlink runtime with only the needed JDK modules on Alpine; immutable `sha-<commit>` tags; SBOM and provenance attestations from the publish job. `scripts/k8s-validate.sh` rejects `:latest` and untagged images.
+- **CI:** actions pinned to commit SHAs, workflow token read-only except where a job needs more (`packages: write` only in the publish job on main, `security-events: write` for CodeQL). CodeQL (`security-extended`) on Java and TypeScript, Dependabot weekly for Gradle, npm, Docker, Compose and Actions. The live-evals workflow is the only one that reads a secret (`OPENAI_API_KEY`), and only when run by hand.
+
 ## Threat model (summary)
 
 | Threat | Mitigation | Remaining risk |
@@ -102,5 +108,9 @@ Secrets committed before Phase 5 (`docpilot_secret`, the old JWT secret, `passwo
 | Malicious upload (executable, zip bomb disguised) | Content sniffing, 10 MB limit, extraction in the worker | Parser vulnerabilities in Tika/PDFBox (keep dependencies current) |
 | Cost abuse (LLM calls) | Upload and generation limits per user | Many accounts (registration is open) |
 | Leaked secrets in git | No defaults; `.env`/`secrets.env` ignored; startup fails without a JWT secret | History still contains old secrets |
-| Metrics / env exposure | Actuator only on a private management port; ADMIN required if it ever shares the main port | Anyone inside the network can read the management port |
+| Metrics / env exposure | Actuator only on a private management port, never routed by the Gateway; ADMIN required if it ever shares the main port | Anyone inside the cluster network can read the management port (no NetworkPolicies yet) |
+| Spoofed client IP to dodge rate limits | `X-Forwarded-For` honoured only from trusted proxies and read from the right (`ForwardedHeadersIntegrationTest`) | A trusted proxy that does not append the real client address |
+| Vulnerable dependency or base image | Dependabot, CodeQL, small runtime images, pinned versions | Nothing blocks a release on a known CVE (no image scan gate) |
+| Compromised CI action | Actions pinned to commit SHAs, minimal token permissions | A pinned action that was already malicious when pinned |
+| Container escape / lateral movement | Non-root, read-only, no capabilities, seccomp, no SA token | No NetworkPolicies; managed-service credentials are shared by all app pods |
 | Redis outage | Fail open, counted | Limits not enforced during the outage |

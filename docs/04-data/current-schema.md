@@ -1,6 +1,6 @@
 # Database Schema
 
-_PostgreSQL 18 + pgvector 0.8. Source of truth: Flyway migrations in `libs/persistence/src/main/resources/db/migration` (V1–V11), applied **only by the API** (F-14). Describes the schema after Phase 7 (2026-12-06). Design decisions: [ADR-0007](../adr/0007-separate-lifecycles-rich-domain-model.md), [ADR-0008](../adr/0008-async-generation-sse-modules-observation.md), [ADR-0009](../adr/0009-security-tokens-ownership-limits.md), [ADR-0011](../adr/0011-ai-pipeline-structured-grounded-measured.md)._
+_PostgreSQL 18 + pgvector 0.8. Source of truth: Flyway migrations in `libs/persistence/src/main/resources/db/migration` (V1–V11), applied **only by the API** (F-14). Describes the schema after Phase 7 (2026-12-06; Phase 8 made no schema changes). Design decisions: [ADR-0007](../adr/0007-separate-lifecycles-rich-domain-model.md), [ADR-0008](../adr/0008-async-generation-sse-modules-observation.md), [ADR-0009](../adr/0009-security-tokens-ownership-limits.md), [ADR-0011](../adr/0011-ai-pipeline-structured-grounded-measured.md)._
 
 ## Entity relationship diagram
 

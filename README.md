@@ -8,16 +8,15 @@
 [![Swagger](https://img.shields.io/badge/OpenAPI%203.0-Swagger%20UI-green.svg)](http://localhost:8080/swagger-ui.html)
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 
-> **Project status:** DocPilot is being redesigned in phases. Some features below are planned or stubbed rather than finished.
-> See [docs/status.md](docs/status.md) for what works today, [docs/PROGRESS.md](docs/PROGRESS.md) for the roadmap, and [docs/](docs/) for the full documentation.
+> **Project status:** the phased redesign is complete (Phases 0–9, [docs/PROGRESS.md](docs/PROGRESS.md)). Two things are simulated or unverified, and the docs say so: social posts go to a labelled **X simulator** unless real X credentials are configured, and the **Kubernetes manifests** are schema-validated but have not been run on a live cluster in this project. AI runs on an offline mock model unless an OpenAI key is set. Details: [docs/status.md](docs/status.md). Full documentation: [docs/](docs/); interview walkthrough: [docs/interview-guide.md](docs/interview-guide.md).
 
-DocPilot is an enterprise-grade, event-driven Java 25 / Spring Boot 4 platform that transforms organizational documents into ready-to-deliver communications (Email and Social Media). It combines **Spring AI** and **PostgreSQL + pgvector** retrieval-augmented generation (RAG) with a distributed, fault-tolerant backend engineered with **Apache Kafka**, the **Transactional Outbox Pattern**, idempotent consumers, Dead Letter Queue (DLQ) replay, **Redis** rate limiting, and full **OpenTelemetry** observability.
+DocPilot is an event-driven Java 25 / Spring Boot 4 platform that transforms organizational documents into ready-to-deliver communications (Email and Social Media). It combines **Spring AI** and **PostgreSQL + pgvector** retrieval-augmented generation (RAG) with a distributed, fault-tolerant backend engineered with **Apache Kafka**, the **Transactional Outbox Pattern**, idempotent consumers, Dead Letter Queue (DLQ) replay, **Redis** rate limiting, and full **OpenTelemetry** observability.
 
 ---
 
 ## What This Project Demonstrates
 
-DocPilot was designed to showcase production-grade backend engineering and distributed systems principles:
+DocPilot shows backend engineering and distributed-systems practice end to end, from the domain model to CI and Kubernetes:
 
 - **Backend Engineering**: Layered architecture, RESTful API design with Spring MVC, own user accounts with short-lived JWT access tokens and rotating HttpOnly refresh tokens, owner-scoped object-level authorization, role-based admin access (`ROLE_USER`, `ROLE_ADMIN`), Redis rate limits and content-sniffed uploads ([ADR-0009](docs/adr/0009-security-tokens-ownership-limits.md)), declarative transactions with Spring Data JPA/Hibernate, and Flyway database migrations.
 - **Distributed Systems**: Asynchronous event-driven pipeline powered by Apache Kafka, KRaft cluster mode, partition keying for per-document ordering, consumer groups for horizontal scale-out, and eventual consistency.
@@ -28,7 +27,7 @@ DocPilot was designed to showcase production-grade backend engineering and distr
   - **Dead Letter Queue (DLQ) & Replay Engine**: Automatic error recovery routing exhausted retries to `*.dlq` topics with an administrative REST API for inspection and re-injection.
   - **Optimistic Locking**: Entity versioning (`@Version`) on `Document` and `Communication` guarding against lost updates in concurrent workflows.
 - **Data & Storage**: PostgreSQL 18 with `pgvector` HNSW indexing for cosine similarity retrieval, S3-compatible object storage (AWS SDK v2; RustFS locally, AWS S3 in the cloud) for document files, and Redis for distributed rate limiting.
-- **AI & RAG Integration**: Spring AI `ChatClient` with structured prompt templates, document parsing via Apache Tika, semantic text chunking, OpenAI embeddings, and similarity-grounded content generation.
+- **AI & RAG Integration**: Spring AI behind one `AiGateway` (native structured output, per-call token/cost records), versioned prompt files, Apache Tika text extraction, token-based chunking with OpenAI embeddings in pgvector, map-reduce for large documents, retrieval-grounded drafts whose citations are checked against the source, escaped delimiters against prompt injection, and a deterministic evaluation harness ([ADR-0011](docs/adr/0011-ai-pipeline-structured-grounded-measured.md)).
 - **Cloud Native**: Multi-stage Docker builds with a jlink runtime and layered Spring Boot jars, running as non-root users; Kustomize overlays with Gateway API routing, KEDA autoscaling on Kafka lag and hardened pods; CI on GitHub Actions.
 - **Web App**: React 19 + TypeScript single-page app (Vite, TanStack Query, Tailwind) with live status over fetch-based Server-Sent Events, an in-memory access token with silent refresh through the HttpOnly cookie, and an API client generated from the OpenAPI document and guarded by a contract test ([ADR-0010](docs/adr/0010-web-app-stack-session-contract.md)).
 - **Full-Stack Observability**: Structured JSON logging via Logstash, Prometheus metrics scraping, custom business metrics via Micrometer, Grafana dashboards, OpenTelemetry distributed tracing with Jaeger, and correlation ID propagation across HTTP headers and Kafka records.
@@ -37,67 +36,28 @@ DocPilot was designed to showcase production-grade backend engineering and distr
 
 ## Architecture
 
-### System Architecture Diagram (ASCII)
+### System Architecture
 
-```text
-                                       +-------------------------+
-                                       |   Client / Web / CLI    |
-                                       +------------+------------+
-                                                    |
-                                      REST + JWT    |  Correlation ID
-                                                    v
-                                      +-------------+------------+
-                                      |    docpilot-api (:8080)  |
-                                      |  (Swagger UI / Actuator) |
-                                      +--+----------+---------+--+
-                                         |          |         |
-                  Multipart File Upload  |          |         | Distributed Rate Limiting
-                         v               |          |         v
-       +-------------------------+       |          |      +------------------+
-       | S3 storage/RustFS(:9000)|       |          |      |  Redis (:6379)   |
-       |  (docpilot-documents)   |       |          |      +------------------+
-       +-------------------------+       |          |
-                                         |          | ACID Transaction (Outbox Pattern)
-                                         |          v
-                                         |   +------------------------------------+
-                                         |   |  PostgreSQL 18 + pgvector (:5432)  |
-                                         |   |  - documents      - communications |
-                                         |   |  - outbox_events  - document_chunks|
-                                         |   |  - audit_events   - processed_evts |
-                                         |   +------------------------------------+
-                                         |                  ^
-                      Outbox Relay Poller|                  |
-                                         v                  |
-                   +---------------------+------------------+---+
-                   |              Apache Kafka (:9092)          |
-                   |  Topics:                                   |
-                   |   - document.uploaded / analyzed           |
-                   |   - communication.requested / generated    |
-                   |   - communication.approved / delivered     |
-                   |   - *.failed, every topic --> *.dlq        |
-                   +---------------------+----------------------+
-                                         |
-                       Kafka Consumer    | Event-Driven Processing
-                                         v
-                               +---------+------------------+
-                               |  docpilot-worker (:8081)   |
-                               |  - Tika Text Extraction    |
-                               |  - pgvector RAG Embedding  |
-                               |  - Spring AI / LLM Client  |
-                               |  - Delivery Engine         |
-                               +----+-------------------+---+
-                                    |                   |
-            Resilience4j Protected  |                   |  Resilience4j Protected
-            SMTP / SendGrid         |                   |  X (Twitter) API
-                                    v                   v
-                        +-----------+----+         +----+-----------+
-                        | Email Provider |         | Social Media   |
-                        +----------------+         +----------------+
-
-  ============================== OBSERVABILITY ==============================
-     docpilot-api & docpilot-worker  -->  OTel Traces   -->  Jaeger (:16686)
-     docpilot-api & docpilot-worker  -->  Prom Metrics  -->  Prometheus (:9090)  -->  Grafana (:3000)
+```mermaid
+flowchart LR
+    browser[Browser] -->|same origin| web["docpilot-web (nginx) :4173"]
+    web -->|/api, SSE unbuffered| api["docpilot-api :8080"]
+    api -->|files| s3[(S3 storage: RustFS / AWS S3)]
+    api -->|"JPA, outbox rows (one transaction)"| pg[(PostgreSQL 18 + pgvector)]
+    api -->|rate-limit counters| redis[(Redis)]
+    api & worker -->|outbox relay| kafka{{Kafka KRaft}}
+    kafka -->|"document.uploaded, communication.requested / approved"| worker["docpilot-worker: analysis, generation, delivery"]
+    kafka -->|status events| api
+    worker --> s3
+    worker -->|chunks, embeddings, results| pg
+    worker -->|"LLM + embeddings (mock by default)"| openai[OpenAI]
+    worker -->|"SMTP (Mailpit locally)"| mail[Email]
+    worker -->|"X API v2 (simulator by default)"| x[X]
+    api & worker -.->|OTLP traces| jaeger[Jaeger]
+    prom[Prometheus] -.->|scrape| api & worker
 ```
+
+Every event is written to `outbox_events` in the same transaction as the business change and published by a relay (`SKIP LOCKED`, any number of instances). Consumers claim each event in `processed_events` inside their own transaction, retries happen only in the Kafka error handler, and exhausted records go to `<topic>.dlq` for admin replay. Details: [docs/02-architecture](docs/02-architecture/current-architecture.md), [docs/06-reliability](docs/06-reliability/README.md).
 
 ### Module Structure
 
@@ -109,7 +69,7 @@ DocPilot/
 ├── libs/domain/         # Entities and state machines (framework-free)
 ├── libs/persistence/    # Repositories, audit trail, Flyway migrations
 ├── libs/messaging/      # Event contracts, transactional outbox, idempotent consumers, Kafka/DLQ tooling
-├── libs/ai/             # Spring AI configuration, embeddings (pgvector), mock models
+├── libs/ai/             # AiGateway, versioned prompts, analysis (map-reduce), grounding + citations, evals, mock models
 ├── libs/storage/        # S3 API object storage
 ├── libs/observability/  # Correlation ids, metrics, Micrometer observations, trace context
 ├── k8s/                 # Kustomize: base, components (in-cluster infra, KEDA/HPA), overlays dev (kind) / production
@@ -139,20 +99,22 @@ When running the application, live OpenAPI 3.0 documentation and the interactive
 | **Documents** | `POST` | `/api/v1/documents` | Authenticated | Uploads a PDF/DOCX/TXT (type detected from content, ≤ 10 MB) to S3 object storage and enqueues Kafka outbox event |
 | **Documents** | `GET` | `/api/v1/documents` | Authenticated | Lists the caller's documents, newest first, paginated (`page`, `size`) |
 | **Documents** | `GET` | `/api/v1/documents/{id}` | Authenticated | Retrieves document processing status and metadata |
+| **Documents** | `GET` | `/api/v1/documents/{id}/analysis` | Authenticated | Summary, category, key facts and provenance (model, prompt version, tokens, cost); 404 until analysed |
 | **Documents** | `GET` | `/api/v1/documents/{id}/activities` | Authenticated | Chronological audit trail of document lifecycle events |
 | **Documents** | `GET` | `/api/v1/documents/{id}/events` | Authenticated | Server-Sent Events: snapshot + live status changes |
 | **Communications** | `POST` | `/api/v1/documents/{id}/communications` | Authenticated | Requests an AI draft (Email/Social); 202, generated asynchronously by the worker |
 | **Communications** | `POST` | `/api/v1/communications/{id}/retry` | Authenticated | Requests generation again after it failed |
 | **Communications** | `GET` | `/api/v1/communications/{id}/revisions` | Authenticated | Generated text and the single user edit |
 | **Communications** | `GET` | `/api/v1/documents/{id}/communications` | Authenticated | Lists all communication drafts for a document |
-| **Communications** | `GET` | `/api/v1/communications/{id}` | Authenticated | Gets communication details and generated/edited text |
+| **Communications** | `GET` | `/api/v1/communications/{id}` | Authenticated | Communication details: text, citations, model, prompt version, simulated-delivery flag |
 | **Communications** | `PATCH` | `/api/v1/communications/{id}` | Authenticated | Applies single-round user edit (max 280 chars for social) |
 | **Communications** | `POST` | `/api/v1/communications/{id}/approve` | Authenticated | Approves draft and enqueues Kafka outbox event for dispatch |
 | **Communications** | `POST` | `/api/v1/communications/{id}/reject` | Authenticated | Rejects draft communication |
 | **Admin DLQ** | `GET` | `/api/v1/admin/dlq/messages` | `ROLE_ADMIN` | Inspects uncommitted dead letter queue messages |
 | **Admin DLQ** | `POST` | `/api/v1/admin/dlq/replay` | `ROLE_ADMIN` | Replays DLQ messages and resets idempotency records |
-| **System** | `GET` | `/api/v1/ping` | Public | Lightweight liveness probe |
-| **Actuator** | `GET` | `/actuator/health` | Public | Spring Boot Actuator health probe (Liveness & Readiness) |
+| **Admin AI usage** | `GET` | `/api/v1/admin/ai-usage?days=` | `ROLE_ADMIN` | Model calls, tokens, cost and latency per operation and model; recent failures |
+| **System** | `GET` | `/api/v1/ping` | Authenticated | Checks the token and the API |
+| **Actuator** | `GET` | `/actuator/health`, `/actuator/prometheus` | Management port 8090 | Health (liveness / readiness) and metrics; never exposed publicly |
 
 ---
 
@@ -169,12 +131,12 @@ When running the application, live OpenAPI 3.0 documentation and the interactive
 
 ### Option 1: One-Command Full Stack (Docker Compose) — Recommended
 
-Start all 11 services (web app, API, Worker, PostgreSQL + pgvector, Kafka KRaft, Kafka-UI, Redis, S3 object storage (RustFS), Prometheus, Grafana, Jaeger):
+Start all 12 services (web app, API, worker, PostgreSQL + pgvector, Kafka KRaft, Kafka UI, Redis, S3 object storage (RustFS), Mailpit, Prometheus, Grafana, Jaeger):
 
 ```bash
 # 1. Clone repository
-git clone https://github.com/docpilot/docpilot.git
-cd docpilot
+git clone https://github.com/anargha18/DocPilot.git
+cd DocPilot
 
 # 2. Create .env with random local secrets (git-ignored; never overwritten)
 scripts/init-env.sh        # or: make env
@@ -204,7 +166,7 @@ docker compose ps
 | **PostgreSQL** | `5432` | PostgreSQL + pgvector database | `localhost:5432` (`docpilot` / `POSTGRES_PASSWORD` from `.env`) |
 | **Apache Kafka** | `9092` | Event Streaming Platform (KRaft) | `localhost:9092` |
 | **Kafka UI** | `8085` | Topic & Consumer Group Console | [http://localhost:8085](http://localhost:8085) |
-| **Redis** | `6379` | Distributed Cache & Rate Limiting | `redis-cli -p 6379 ping` |
+| **Redis** | `6379` | Rate-limit counters | `redis-cli -p 6379 ping` |
 | **Object storage (S3 API)** | `9000` | RustFS, S3-compatible | [http://localhost:9000/health](http://localhost:9000/health) |
 | **Object storage console** | `9001` | RustFS web console | [http://localhost:9001](http://localhost:9001) (`DOCPILOT_STORAGE_ACCESS_KEY` / `DOCPILOT_STORAGE_SECRET_KEY` from `.env`) |
 | **Grafana** | `3000` | Metric Visualizations & Dashboards | [http://localhost:3000](http://localhost:3000) (`admin` / `GRAFANA_ADMIN_PASSWORD` from `.env`; anonymous viewers allowed) |
@@ -221,7 +183,7 @@ If you wish to run the Spring Boot applications directly via Gradle with active 
 ```bash
 # 1. Start backing infrastructure services only (creates .env first if missing)
 make up-infra
-# Or: docker compose up -d postgres kafka kafka-ui redis object-storage jaeger prometheus grafana
+# Or: docker compose up -d postgres kafka kafka-ui redis object-storage jaeger mailpit prometheus grafana
 
 # 2. Run the API in a terminal (applies the Flyway migrations)
 ./gradlew :apps:api:bootRun
@@ -287,11 +249,14 @@ echo "Uploaded Document ID: $DOC_ID"
 The document is stored in S3 object storage, an event `document.uploaded` is emitted to Kafka via the Transactional Outbox, and `docpilot-worker` extracts text, chunks content into pgvector, and runs AI analysis:
 
 ```bash
-# Wait 2 seconds, then query document status
-curl -s -H "Authorization: Bearer $TOKEN" http://localhost:8080/api/v1/documents/$DOC_ID | jq .
+# Wait a few seconds (or follow GET .../documents/$DOC_ID/events with curl -N), then check the status
+curl -s -H "Authorization: Bearer $TOKEN" http://localhost:8080/api/v1/documents/$DOC_ID | jq '.status'
+
+# Once READY: summary, category, key facts and provenance
+curl -s -H "Authorization: Bearer $TOKEN" http://localhost:8080/api/v1/documents/$DOC_ID/analysis | jq .
 ```
 
-Status transitions to **`READY`**, displaying extracted context, category, and summary.
+The status moves `UPLOADED → PROCESSING → READY` (or `FAILED` with a reason).
 
 ### 4. Generate AI Communication Content (Email or Social Media)
 
@@ -350,7 +315,7 @@ curl -s -H "Authorization: Bearer $TOKEN" http://localhost:8080/api/v1/documents
 
 ## Testing & Quality Assurance
 
-DocPilot maintains rigorous test coverage spanning unit tests, integration tests, and chaos recovery scenarios:
+Backend tests run on real infrastructure in containers (PostgreSQL, Kafka, Redis, S3), plus unit tests, architecture rules, an OpenAPI contract test, an AI evaluation dataset, web component tests and two end-to-end flows. CI runs all of them ([docs/10-operations](docs/10-operations/README.md#ci-github-actions)):
 
 ```bash
 # Run all backend tests across the multi-module project (Docker needed for Testcontainers)
@@ -370,6 +335,8 @@ make web-e2e                   # the same flow in a real browser (Playwright)
   - `DocumentServiceTest`: File storage delegation, entity persistence, activity logging, outbox event serialization.
   - `AuthenticationIntegrationTest`, `OwnershipIntegrationTest`: registration, login, refresh rotation and reuse detection, roles, 404 for other users' resources on every endpoint.
   - `RedisRateLimiterTest`, `RateLimitIntegrationTest`, `UploadValidatorTest`: rate limits (incl. fail-open), content-sniffed uploads.
+  - `ForwardedHeadersIntegrationTest`: client IP, scheme, host and port from trusted proxies only (real Tomcat).
+  - `libs/ai` tests (`AiGatewayTest`, `DocumentAnalyzerTest`, `GroundingRetrieverTest`, `CommunicationWriterTest`, `PromptCatalogTest`, …) and the eval harness (`./gradlew :libs:ai:evals`: 9 cases, 115 checks with the mock model; `make evals-live` against OpenAI).
   - `OpenApiContractTest`: the API's OpenAPI document matches `web/openapi.json`, from which the web client's types are generated.
   - `CommunicationReviewServiceTest`: Single-round edit enforcement, draft status checks, 280-char limit for social media, outbox dispatch.
   - `ContentGenerationServiceTest`: Asynchronous generation states, RAG chunk retrieval, LLM call, failure recording, outbox events.
@@ -380,7 +347,7 @@ make web-e2e                   # the same flow in a real browser (Playwright)
   - `DocumentTextExtractorTest`: Apache Tika text parsing across multiple file types.
 
 - **Infrastructure Integration Tests (Testcontainers)**:
-  - **PostgreSQL + pgvector**: `AbstractPostgresRepositoryTest`, `OptimisticLockingConcurrencyTest`, `DocumentRepositoryTest`, `CommunicationRepositoryTest`, `OutboxEventRepositoryTest`, `PgVectorAnalysisIntegrationTest`.
+  - **PostgreSQL + pgvector** (shared `PostgresIntegrationTest` fixture): `OptimisticLockingConcurrencyTest`, `DocumentRepositoryTest`, `CommunicationRepositoryTest`, `OutboxEventRepositoryTest`, `PgVectorAnalysisIntegrationTest`.
   - **Apache Kafka**: `EventDrivenBackboneIntegrationTest`, `ConsumerIdempotencyIntegrationTest`, `DeliveryChannelIntegrationTest`, `DlqInspectionAndReplayIntegrationTest`, `RecoveryAfterCrashChaosTest`.
   - **S3 object storage**: `S3StorageServiceIntegrationTest` (runs `rustfs/rustfs`, tests bucket creation, uploads, downloads, key sanitising, missing objects).
   - **Redis**: `RedisRateLimiterTest` and `RateLimitIntegrationTest` (real Redis container: window counters, TTL expiry, 429 + `Retry-After`).
