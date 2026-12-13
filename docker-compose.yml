@@ -267,7 +267,7 @@ services:
       - docpilot-worker
 
   grafana:
-    image: grafana/grafana:13.3.2
+    image: grafana/grafana:13.4.0
     container_name: docpilot-grafana
     restart: unless-stopped
     ports:
