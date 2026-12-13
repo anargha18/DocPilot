@@ -43,7 +43,7 @@ RUN MODULES="$(jdeps --ignore-missing-deps -q --recursive --multi-release 25 --p
     && jlink --add-modules "${MODULES},jdk.charsets,jdk.zipfs,jdk.naming.dns,jdk.jcmd" \
         --strip-debug --no-man-pages --no-header-files --compress=zip-6 --output /jre
 
-FROM alpine:3.24 AS runtime
+FROM alpine:3.25 AS runtime
 RUN apk add --no-cache curl \
     && addgroup -S -g 10001 docpilot && adduser -S -u 10001 -G docpilot docpilot
 
