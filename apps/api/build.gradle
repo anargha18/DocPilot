@@ -15,7 +15,7 @@ dependencies {
     // JWT access tokens: Spring Security resource server (Nimbus) validates and issues HS256 tokens (ADR-0009)
     implementation 'org.springframework.boot:spring-boot-starter-security-oauth2-resource-server'
     // Upload validation: content sniffing only (no parsers; the worker extracts text)
-    implementation 'org.apache.tika:tika-core:4.2.0'
+    implementation 'org.apache.tika:tika-core:4.3.0'
 
     implementation 'org.springdoc:springdoc-openapi-starter-webmvc-ui:3.2.1'
 
@@ -28,7 +28,7 @@ dependencies {
     testImplementation(testFixtures(project(':libs:persistence')))
     testImplementation(testFixtures(project(':libs:storage')))
     testImplementation(testFixtures(project(':libs:domain')))
-    testImplementation 'com.tngtech.archunit:archunit-junit5:1.4.1'
+    testImplementation 'com.tngtech.archunit:archunit-junit5:1.5.1'
     testImplementation 'org.testcontainers:testcontainers-junit-jupiter'
 }
 
